@@ -132,6 +132,7 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
     setBusy(true);
     setErrorMessage(null);
     setEvents([]);
+    window.scrollTo({ top: 0, behavior: "smooth" });
     try {
       await action(await authenticatedClient(getToken));
     } catch (error) {
