@@ -1,6 +1,7 @@
 import { cors } from "@elysiajs/cors";
 import { Elysia } from "elysia";
 import { aiRoutes } from "./modules/ai/routes";
+import { spacesRoutes } from "./modules/spaces/routes";
 import { workspacesRoutes } from "./modules/workspaces/routes";
 
 const port = Number(process.env.PORT ?? 3001);
@@ -20,6 +21,7 @@ export const app = new Elysia()
   }))
   .use(workspacesRoutes)
   .use(aiRoutes)
+  .use(spacesRoutes)
   .listen(port);
 
 export type App = typeof app;
