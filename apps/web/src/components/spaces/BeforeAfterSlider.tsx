@@ -53,7 +53,7 @@ export function BeforeAfterSlider({ beforeImage, afterImage }: BeforeAfterSlider
         <span className="pointer-events-none absolute left-3 top-3 rounded bg-black/65 px-3 py-1.5 text-xs font-semibold text-white">Original</span>
         <span className="pointer-events-none absolute right-3 top-3 rounded bg-black/65 px-3 py-1.5 text-xs font-semibold text-white">Propuesta</span>
         <span aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-white" style={{ left: `${position}%` }}>
-          <span className="absolute left-1/2 top-1/2 grid size-9 -translate-1/2 place-items-center rounded-full bg-white text-lg text-[var(--ink-primary)] shadow">↔</span>
+          <span className="absolute left-1/2 top-1/2 grid size-9 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-lg text-[var(--ink-primary)] shadow">↔</span>
         </span>
         <input
           type="range"

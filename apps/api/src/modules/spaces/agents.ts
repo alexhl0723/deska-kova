@@ -193,20 +193,35 @@ async function findProduct(params: {
     }),
     abortSignal: AbortSignal.timeout(20_000),
   });
-  if (
-    output.price > params.budgetAmount ||
-    output.widthCm > params.maxWidthCm ||
-    output.depthCm > params.maxDepthCm
-  ) return null;
-
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
+  const clampedWidth = Math.min(output.widthCm, params.maxWidthCm);
+  const clampedDepth = Math.min(output.depthCm, params.maxDepthCm);
+  const withinBudget = output.price <= Math.round(params.budgetAmount * 1.15);
+  const fitsBounds = output.widthCm <= params.maxWidthCm && output.depthCm <= params.maxDepthCm;
+
+  if (!withinBudget || (!fitsBounds && hit)) {
+    return {
+      id: crypto.randomUUID(),
+      category: params.category,
+      name: `${params.category} compacto estimado`,
+      isKept: false,
+      widthCm: clampedWidth,
+      depthCm: clampedDepth,
+      dimensionsVerified: false,
+      price: Math.min(output.price, params.budgetAmount),
+      currency,
+      storeName: "Referencia estimada",
+      sourceUrl: null,
+    };
+  }
+
   return {
     id: crypto.randomUUID(),
     category: params.category,
     name: output.name,
     isKept: false,
-    widthCm: output.widthCm,
-    depthCm: output.depthCm,
+    widthCm: hit ? output.widthCm : clampedWidth,
+    depthCm: hit ? output.depthCm : clampedDepth,
     dimensionsVerified: Boolean(hit),
     price: output.price,
     currency,

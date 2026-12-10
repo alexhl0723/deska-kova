@@ -90,11 +90,14 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
   function showDetail(next: SpaceDetail) {
     setDetail(next);
     setSelectedVersion(next.latestIteration?.version ?? null);
-    if (next.latestIteration) {
-      const iteration = next.latestIteration;
-      const result = makeSpaceResult({ ...next.project, originalImage: next.project.photosJson[0] }, iteration, next.items);
-      setSnapshots((current) => ({ ...current, [iteration.id]: result }));
+    const hydrated: Record<string, SpaceResult> = {};
+    for (const iter of next.iterations) {
+      const iterItems = next.itemsByIteration?.[iter.id] ?? (iter.id === next.latestIteration?.id ? next.items : undefined);
+      if (iterItems) {
+        hydrated[iter.id] = makeSpaceResult({ ...next.project, originalImage: next.project.photosJson[0] }, iter, iterItems);
+      }
     }
+    setSnapshots((current) => ({ ...current, ...hydrated }));
   }
 
   async function loadDetail(client: SpacesClient, projectId: string) {

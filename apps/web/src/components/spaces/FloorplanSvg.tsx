@@ -52,7 +52,10 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
           const itemWidth = rotated ? item.depthCm : item.widthCm;
           const itemDepth = rotated ? item.widthCm : item.depthCm;
           const active = hoveredItemId === item.id;
-          const fontSize = Math.min(unit, itemDepth / 4, itemWidth / 9);
+          const fontSize = Math.max(5, Math.min(unit, itemDepth / 4.2, itemWidth / 9.5));
+          const maxChars = Math.max(4, Math.floor(itemWidth / (fontSize * 0.72)));
+          const shortLabel = item.name.length > maxChars ? `${item.name.slice(0, maxChars - 1)}…` : item.name;
+          const showTwoLines = itemDepth >= fontSize * 3.2 && itemWidth >= fontSize * 4.5;
           return (
             <g
               key={item.id}
@@ -63,7 +66,7 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
               onPointerLeave={() => onHoverItem(null)}
               onFocus={() => onHoverItem(item.id)}
               onBlur={() => onHoverItem(null)}
-              className="outline-none"
+              className="cursor-pointer outline-none"
             >
               <title>{item.name}</title>
               <rect
@@ -72,11 +75,23 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
                 fill={active ? "var(--accent-soft)" : itemColors[item.fitStatus]}
                 stroke={active ? "var(--accent-primary)" : "#6B6862"}
                 strokeWidth={active ? 2.5 : 1}
+                strokeDasharray={item.isKept ? "4 3" : undefined}
                 vectorEffect="non-scaling-stroke"
               />
-              <text x={itemWidth / 2} y={itemDepth / 2} textAnchor="middle" dominantBaseline="middle" fontSize={fontSize} className="font-metric" fill="#181715" pointerEvents="none">
-                {itemWidth}×{itemDepth}
-              </text>
+              {showTwoLines ? (
+                <text x={itemWidth / 2} y={itemDepth / 2} textAnchor="middle" fill="#181715" pointerEvents="none">
+                  <tspan x={itemWidth / 2} dy={-fontSize * 0.35} fontSize={fontSize * 0.92} fontWeight={600}>
+                    {shortLabel}
+                  </tspan>
+                  <tspan x={itemWidth / 2} dy={fontSize * 1.2} fontSize={fontSize * 0.85} className="font-metric" fill="#6B6862">
+                    {itemWidth}×{itemDepth}
+                  </tspan>
+                </text>
+              ) : (
+                <text x={itemWidth / 2} y={itemDepth / 2} textAnchor="middle" dominantBaseline="middle" fontSize={fontSize} className="font-metric" fill="#181715" pointerEvents="none">
+                  {itemWidth}×{itemDepth}
+                </text>
+              )}
             </g>
           );
         })}
@@ -107,9 +122,16 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
           <text transform={`translate(${-unit * 2.6} ${length / 2}) rotate(-90)`}>{length} cm</text>
         </g>
       </svg>
-      <figcaption className="border-t border-[var(--border-hairline)] px-4 py-3 text-sm">
-        <span className="font-semibold">{physics.summary}</span>
-        <span className="ml-2 text-[var(--ink-secondary)]">Paso mínimo <span className="font-metric">{physics.minClearanceCm} cm</span></span>
+      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-4 py-3 text-sm">
+        <div>
+          <span className="font-semibold">{physics.summary}</span>
+          <span className="ml-2 text-[var(--ink-secondary)]">Paso mínimo <span className="font-metric">{physics.minClearanceCm} cm</span></span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-secondary)]">
+          <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-[#6B6862] bg-[var(--check-pass-border)]" />Encaja</span>
+          <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-[#6B6862] bg-[var(--check-tight-border)]" />Justo</span>
+          <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-dashed border-[#6B6862] bg-white" />Conservado</span>
+        </div>
       </figcaption>
     </figure>
   );

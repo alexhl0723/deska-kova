@@ -1,5 +1,5 @@
 import {
-  and, desc, eq, getDb, getTableColumns, spaceItems, spaceIterations, spaceProjects, sql,
+  and, desc, eq, getDb, getTableColumns, inArray, spaceItems, spaceIterations, spaceProjects, sql,
   type SpaceItem, type SpaceProject,
 } from "@deskathon/db";
 import {
@@ -119,8 +119,15 @@ async function readSpaceDetail(userId: string, projectId: string) {
   if (!row) return null;
   const iterations = await projectIterations(projectId);
   const latestIteration = iterations[0] ?? null;
-  const items = latestIteration ? await iterationItems(latestIteration.id) : [];
-  return { ...row, iterations, latestIteration, items };
+  const allItems = iterations.length
+    ? await getDb().select().from(spaceItems).where(inArray(spaceItems.iterationId, iterations.map((i) => i.id)))
+    : [];
+  const itemsByIteration: Record<string, SpaceItem[]> = {};
+  for (const item of allItems) {
+    (itemsByIteration[item.iterationId] ??= []).push(item);
+  }
+  const items = latestIteration ? (itemsByIteration[latestIteration.id] ?? []) : [];
+  return { ...row, iterations, latestIteration, items, itemsByIteration };
 }
 
 const candidateSchema = placedFurnitureSchema.omit({

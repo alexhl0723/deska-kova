@@ -110,9 +110,16 @@ export function SpaceResultView({ result, onCompact, busy }: SpaceResultViewProp
   return (
     <article className="space-y-6">
       <header className="border-b border-[var(--border-hairline)] pb-5">
-        <div className="flex flex-wrap items-baseline gap-3">
-          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{title}</h1>
-          {version !== undefined && <span className="font-metric text-sm text-[var(--ink-secondary)]">v{version}</span>}
+        <div className="flex flex-wrap items-baseline justify-between gap-3">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{title}</h1>
+            {version !== undefined && <span className="font-metric text-sm text-[var(--ink-secondary)]">v{version}</span>}
+          </div>
+          {floorplan && (
+            <span className="font-metric rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-secondary)]">
+              {(floorplan.widthCm / 100).toFixed(2)} × {(floorplan.lengthCm / 100).toFixed(2)} m · {((floorplan.widthCm * floorplan.lengthCm) / 10000).toFixed(1)} m²
+            </span>
+          )}
         </div>
         {goal && <p className="mt-2 max-w-prose text-sm leading-relaxed text-[var(--ink-secondary)]">{goal}</p>}
       </header>

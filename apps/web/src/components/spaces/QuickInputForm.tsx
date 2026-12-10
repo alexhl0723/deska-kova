@@ -253,10 +253,21 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
 
           <div className="space-y-3 rounded-b-xl bg-[var(--bg-canvas)] p-5 sm:p-6">
             {submitError && <p role="alert" className="text-sm text-[var(--check-conflict)]">{submitError}</p>}
-            <div className="flex flex-wrap justify-between gap-3">
-              <button type="button" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)} className={secondaryClass}>
-                <Plus aria-hidden="true" size={16} /> Medidas exactas
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)} className={secondaryClass}>
+                  <Plus aria-hidden="true" size={16} /> Medidas exactas
+                </button>
+                {(measures.heightCm !== null || measures.openings.length > 0 || measures.keptItems.length > 0) && (
+                  <span className="font-metric rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-secondary)]">
+                    {[
+                      measures.openings.length ? `${measures.openings.length} abert.` : null,
+                      measures.keptItems.length ? `${measures.keptItems.length} conserv.` : null,
+                      measures.heightCm !== null ? `H ${measures.heightCm} cm` : null,
+                    ].filter(Boolean).join(" · ")}
+                  </span>
+                )}
+              </div>
               <button type="submit" disabled={isPreparing || busy} className="rounded-md bg-[var(--accent-primary)] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60">
                 {busy ? "Rediseñando…" : "Rediseñar espacio"}
               </button>
