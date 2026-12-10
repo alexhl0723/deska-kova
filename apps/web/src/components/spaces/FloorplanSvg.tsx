@@ -38,7 +38,7 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
         aria-labelledby={`${id}-title`}
         className="block max-h-[32rem] w-full"
       >
-        <title id={`${id}-title`}>Plano a escala de {width} × {length} cm</title>
+        <title id={`${id}-title`}>{`Plano a escala de ${width} × ${length} cm`}</title>
         <defs>
           <pattern id={`${id}-grid`} width="20" height="20" patternUnits="userSpaceOnUse">
             <path d="M20 0H0V20" fill="none" stroke="#F2F0EB" vectorEffect="non-scaling-stroke" />
@@ -102,7 +102,7 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
           const inset = unit / 3;
           return (
             <g key={opening.id} transform={openingTransform(opening, width, length)} fill="none" pointerEvents="none">
-              <title>{opening.kind === "door" ? "Puerta" : "Ventana"} de {span} cm</title>
+              <title>{`${opening.kind === "door" ? "Puerta" : "Ventana"} de ${span} cm`}</title>
               <path d={`M0 0H${span}`} stroke="#F2F0EB" strokeWidth="4" vectorEffect="non-scaling-stroke" />
               {opening.kind === "door" ? (
                 <path d={`M0 0V${span} A${span} ${span} 0 0 0 ${span} 0`} stroke="#6B6862" vectorEffect="non-scaling-stroke" />

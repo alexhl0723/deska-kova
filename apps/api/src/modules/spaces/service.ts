@@ -201,23 +201,110 @@ export async function executeSpacePipeline(params: {
   });
 
   let spatial = reusePrevious ? previous.spatialAnalysisJson : null;
-  if (!spatial || route === "full_pipeline") {
-    emit({ step: "spatial", status: "running", summary: "Analizando las fotos y la luz natural…" });
-    const started = performance.now();
-    spatial = await runSpatialVisionAgent({
-      photos: project.photosJson,
-      goal: project.goal,
-      widthCm: project.widthCm,
-      lengthCm: project.lengthCm,
-    });
-    emit({ step: "spatial", status: "done", summary: spatial.naturalLightDirection, latencyMs: Math.round(performance.now() - started) });
+  const productContext = {
+    style: project.style,
+    country: project.country === "MX" ? "MX" as const : "PE" as const,
+    instruction: patch?.instruction,
+  };
+  const canParallelizeSearch = Boolean(
+    project.widthCm &&
+    project.lengthCm &&
+    (!spatial || route === "full_pipeline") &&
+    route === "full_pipeline" &&
+    !target,
+  );
+  let candidates = [
+    ...(patch?.keptItems ? keptFurniture(project.keptItemsJson, productContext.country) : previousItems.filter((item) => item.isKept)),
+    ...previousItems.filter((item) => !item.isKept),
+  ];
+
+  const searchNeeded = route === "full_pipeline" || route === "re_search_item";
+
+  if (canParallelizeSearch && project.widthCm && project.lengthCm) {
+    emit({ step: "spatial", status: "running", summary: "Analizando fotos y buscando muebles en paralelo…" });
+    emit({ step: "search", status: "running", summary: "Buscando muebles reales dentro del presupuesto…" });
+    const tSpatial = performance.now();
+    const tSearch = performance.now();
+    const [spatialRes, foundCandidates] = await Promise.all([
+      runSpatialVisionAgent({
+        photos: project.photosJson,
+        goal: project.goal,
+        widthCm: project.widthCm,
+        lengthCm: project.lengthCm,
+      }).then((res) => {
+        emit({ step: "spatial", status: "done", summary: res.naturalLightDirection, latencyMs: Math.round(performance.now() - tSpatial) });
+        return res;
+      }),
+      runProductFinderAgent({
+        ...productContext,
+        widthCm: project.widthCm,
+        lengthCm: project.lengthCm,
+        goal: project.goal,
+        budgetAmount: project.budgetAmount,
+        keptItems: project.keptItemsJson,
+      }).then((res) => {
+        const linked = res.filter((item) => item.sourceUrl).length;
+        emit({
+          step: "search",
+          status: linked ? "done" : "warning",
+          summary: `${res.length} piezas en el plano, ${linked} con enlace de tienda.`,
+          latencyMs: Math.round(performance.now() - tSearch),
+        });
+        return res;
+      }),
+    ]);
+    spatial = spatialRes;
+    candidates = foundCandidates;
   } else {
-    spatial = {
-      ...spatial,
-      estimatedWidthCm: project.widthCm ?? spatial.estimatedWidthCm,
-      estimatedLengthCm: project.lengthCm ?? spatial.estimatedLengthCm,
+    if (!spatial || route === "full_pipeline") {
+      emit({ step: "spatial", status: "running", summary: "Analizando las fotos y la luz natural…" });
+      const started = performance.now();
+      spatial = await runSpatialVisionAgent({
+        photos: project.photosJson,
+        goal: project.goal,
+        widthCm: project.widthCm,
+        lengthCm: project.lengthCm,
+      });
+      emit({ step: "spatial", status: "done", summary: spatial.naturalLightDirection, latencyMs: Math.round(performance.now() - started) });
+    } else {
+      spatial = {
+        ...spatial,
+        estimatedWidthCm: project.widthCm ?? spatial.estimatedWidthCm,
+        estimatedLengthCm: project.lengthCm ?? spatial.estimatedLengthCm,
+      };
+      emit({ step: "spatial", status: "done", summary: "Análisis espacial reutilizado." });
+    }
+
+    const room = {
+      widthCm: spatial.estimatedWidthCm,
+      lengthCm: spatial.estimatedLengthCm,
+      openings: project.openingsJson,
     };
-    emit({ step: "spatial", status: "done", summary: "Análisis espacial reutilizado." });
+
+    if (searchNeeded) {
+      emit({ step: "search", status: "running", summary: target ? "Buscando un reemplazo compacto…" : "Buscando muebles dentro del presupuesto…" });
+      const started = performance.now();
+      if (target) {
+        const others = candidates.filter((item) => item.id !== target.id);
+        const remaining = project.budgetAmount - others.reduce((sum, item) => sum + item.price, 0);
+        const replacement = await findCompactReplacement({ ...productContext, target, budgetAmount: remaining });
+        if (!replacement) throw new SpacePipelineError("No se encontró un reemplazo compacto compatible con el presupuesto.");
+        candidates = [...others, replacement];
+      } else {
+        candidates = await runProductFinderAgent({
+          ...productContext, ...room,
+          goal: project.goal,
+          budgetAmount: project.budgetAmount,
+          keptItems: project.keptItemsJson,
+        });
+      }
+      const linked = candidates.filter((item) => item.sourceUrl).length;
+      emit({
+        step: "search", status: linked ? "done" : "warning",
+        summary: `${candidates.length} piezas en el plano, ${linked} con enlace de tienda.`,
+        latencyMs: Math.round(performance.now() - started),
+      });
+    }
   }
 
   const room = {
@@ -225,40 +312,6 @@ export async function executeSpacePipeline(params: {
     lengthCm: spatial.estimatedLengthCm,
     openings: project.openingsJson,
   };
-  const productContext = {
-    style: project.style,
-    country: project.country === "MX" ? "MX" as const : "PE" as const,
-    instruction: patch?.instruction,
-  };
-  let candidates = [
-    ...(patch?.keptItems ? keptFurniture(project.keptItemsJson, productContext.country) : previousItems.filter((item) => item.isKept)),
-    ...previousItems.filter((item) => !item.isKept),
-  ];
-  const searchNeeded = route === "full_pipeline" || route === "re_search_item";
-  if (searchNeeded) {
-    emit({ step: "search", status: "running", summary: target ? "Buscando un reemplazo compacto…" : "Buscando muebles dentro del presupuesto…" });
-    const started = performance.now();
-    if (target) {
-      const others = candidates.filter((item) => item.id !== target.id);
-      const remaining = project.budgetAmount - others.reduce((sum, item) => sum + item.price, 0);
-      const replacement = await findCompactReplacement({ ...productContext, target, budgetAmount: remaining });
-      if (!replacement) throw new SpacePipelineError("No se encontró un reemplazo compacto compatible con el presupuesto.");
-      candidates = [...others, replacement];
-    } else {
-      candidates = await runProductFinderAgent({
-        ...productContext, ...room,
-        goal: project.goal,
-        budgetAmount: project.budgetAmount,
-        keptItems: project.keptItemsJson,
-      });
-    }
-    const linked = candidates.filter((item) => item.sourceUrl).length;
-    emit({
-      step: "search", status: linked ? "done" : "warning",
-      summary: `${candidates.length} piezas en el plano, ${linked} con enlace de tienda.`,
-      latencyMs: Math.round(performance.now() - started),
-    });
-  }
 
   emit({ step: "physics", status: "running", summary: "Calculando plano, colisiones y holguras…" });
   const started = performance.now();
@@ -290,19 +343,30 @@ export async function executeSpacePipeline(params: {
   const design = { ...productContext, goal: project.goal, items: layout.items };
   const reuseImage = route === "re_layout" && !patch?.keptItems && previous?.afterImageData;
   let afterImageData = reuseImage || null;
-  if (!afterImageData) {
+  const needVisual = !afterImageData;
+  const needWeekendPlan = !(reuseImage && previous?.weekendPlanJson.length);
+
+  if (needVisual) {
     emit({ step: "visual", status: "running", summary: "Editando la foto original del espacio…" });
-    const visualStarted = performance.now();
-    afterImageData = await runVisualRedesignAgent({ ...design, primaryPhoto: project.photosJson[0] ?? "" });
-    emit({
-      step: "visual", status: afterImageData ? "done" : "warning",
-      summary: afterImageData ? "Rediseño visual listo." : "Render no disponible. El plano y la lista de compras siguen disponibles.",
-      latencyMs: Math.round(performance.now() - visualStarted),
-    });
   }
-  const weekendPlan = reuseImage && previous?.weekendPlanJson.length
-    ? previous.weekendPlanJson
-    : await runWeekendPlanAgent(design);
+  const visualStarted = performance.now();
+  const [renderedImage, weekendPlan] = await Promise.all([
+    needVisual
+      ? runVisualRedesignAgent({ ...design, primaryPhoto: project.photosJson[0] ?? "" }).then((img) => {
+          emit({
+            step: "visual",
+            status: img ? "done" : "warning",
+            summary: img ? "Rediseño visual listo." : "Render no disponible. El plano y la lista de compras siguen disponibles.",
+            latencyMs: Math.round(performance.now() - visualStarted),
+          });
+          return img;
+        })
+      : Promise.resolve(afterImageData),
+    needWeekendPlan
+      ? runWeekendPlanAgent(design)
+      : Promise.resolve(previous!.weekendPlanJson),
+  ]);
+  afterImageData = renderedImage;
 
   const db = getDb();
   const version = (previous?.version ?? 0) + 1;

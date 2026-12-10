@@ -14,6 +14,10 @@ export const app = new Elysia()
       credentials: true,
     }),
   )
+  .onAfterResponse(({ request, set }) => {
+    const url = new URL(request.url);
+    console.log(`[api] ${request.method} ${url.pathname} -> ${set.status ?? 200}`);
+  })
   .get("/health", () => ({
     ok: true,
     service: "deskathon-api",
