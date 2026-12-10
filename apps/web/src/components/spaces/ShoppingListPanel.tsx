@@ -79,6 +79,11 @@ export function ShoppingListPanel({
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-metric text-[var(--ink-secondary)]">{item.widthCm} × {item.depthCm} cm</span>
                   <span className={`rounded-full px-2 py-0.5 font-semibold ${fit.colors}`}>{fit.label}</span>
+                  {!item.isKept && !item.dimensionsVerified && (
+                    <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]">
+                      Medida estándar
+                    </span>
+                  )}
                 </div>
                 {item.fitNote && <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">{item.fitNote}</p>}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">

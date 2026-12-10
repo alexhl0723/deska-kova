@@ -148,10 +148,11 @@ const needSchema = z.object({
 });
 const needsSchema = z.object({ items: z.array(needSchema).min(2).max(5) });
 const productSchema = z.object({
-  name: z.string().min(1),
+  name: z.string().min(2),
   widthCm: furnitureDimension,
   depthCm: furnitureDimension,
-  price: z.number().int().min(0),
+  dimensionsVerified: z.boolean(),
+  price: z.number().int().min(30),
   hitIndex: z.number().int().nonnegative().nullable(),
 });
 
@@ -180,8 +181,9 @@ async function findProduct(params: {
   if (params.budgetAmount <= 0) return null;
   const { currency } = COUNTRIES[params.country];
   const hits = await searchStoreProducts({
-    query: `${params.searchQuery.slice(0, 300)} ${params.maxWidthCm}x${params.maxDepthCm} cm`,
+    query: params.searchQuery.slice(0, 120),
     country: params.country,
+    maxResults: 5,
   });
   const { output } = await generateText({
     model: getFastModel(),
@@ -196,34 +198,17 @@ async function findProduct(params: {
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
   const clampedWidth = Math.min(output.widthCm, params.maxWidthCm);
   const clampedDepth = Math.min(output.depthCm, params.maxDepthCm);
-  const withinBudget = output.price <= Math.round(params.budgetAmount * 1.15);
-  const fitsBounds = output.widthCm <= params.maxWidthCm && output.depthCm <= params.maxDepthCm;
-
-  if (!withinBudget || (!fitsBounds && hit)) {
-    return {
-      id: crypto.randomUUID(),
-      category: params.category,
-      name: `${params.category} compacto estimado`,
-      isKept: false,
-      widthCm: clampedWidth,
-      depthCm: clampedDepth,
-      dimensionsVerified: false,
-      price: Math.min(output.price, params.budgetAmount),
-      currency,
-      storeName: "Referencia estimada",
-      sourceUrl: null,
-    };
-  }
+  const withinBudget = output.price <= Math.round(params.budgetAmount * 1.25);
 
   return {
     id: crypto.randomUUID(),
     category: params.category,
     name: output.name,
     isKept: false,
-    widthCm: hit ? output.widthCm : clampedWidth,
-    depthCm: hit ? output.depthCm : clampedDepth,
-    dimensionsVerified: Boolean(hit),
-    price: output.price,
+    widthCm: clampedWidth,
+    depthCm: clampedDepth,
+    dimensionsVerified: Boolean(hit && output.dimensionsVerified),
+    price: withinBudget ? output.price : Math.min(output.price, params.budgetAmount),
     currency,
     storeName: hit?.storeName ?? "Referencia estimada",
     sourceUrl: hit?.url ?? null,
