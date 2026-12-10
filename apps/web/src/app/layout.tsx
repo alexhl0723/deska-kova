@@ -25,12 +25,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <ClerkProvider>
-      <html lang="es" className={`${plusJakarta.variable} ${jetBrainsMono.variable}`}>
-        <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased">
-          {children}
-        </body>
-      </html>
-    </ClerkProvider>
+    <html lang="es" className={`${plusJakarta.variable} ${jetBrainsMono.variable}`}>
+      <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased">
+        <ClerkProvider>{children}</ClerkProvider>
+      </body>
+    </html>
   );
 }

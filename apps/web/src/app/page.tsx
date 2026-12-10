@@ -1,6 +1,8 @@
+import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/nextjs";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { Suspense } from "react";
 
 const demos = [
   {
@@ -26,8 +28,30 @@ const demos = [
 export default function HomePage() {
   return (
     <div className="mx-auto max-w-6xl px-5 sm:px-8 lg:px-12">
-      <header className="border-b border-[var(--border-hairline)] py-5 sm:py-6">
+      <header className="flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] py-5 sm:py-6">
         <span className="text-lg font-bold tracking-tight">KovaSpace</span>
+        <div className="flex items-center gap-3 text-sm font-medium">
+          <Suspense fallback={null}>
+            <Show when="signed-out">
+              <SignInButton mode="modal">
+                <button type="button" className="cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold hover:border-[var(--accent-primary)]">
+                  Iniciar sesión
+                </button>
+              </SignInButton>
+              <SignUpButton mode="modal">
+                <button type="button" className="cursor-pointer rounded-md bg-[var(--ink-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">
+                  Crear cuenta
+                </button>
+              </SignUpButton>
+            </Show>
+            <Show when="signed-in">
+              <Link href="/workspace" className="text-xs font-semibold text-[var(--accent-primary)] hover:underline">
+                Mis proyectos
+              </Link>
+              <UserButton />
+            </Show>
+          </Suspense>
+        </div>
       </header>
 
       <main className="pb-16">
