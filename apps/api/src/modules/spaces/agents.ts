@@ -3,10 +3,10 @@ import {
   COUNTRIES, PHYSICS_RULES, iterationRouteSchema,
   type CountryCode, type KeptItem, type PlacedFurniture,
 } from "@deskathon/shared";
-import { generateText, Output, type Experimental_DownloadFunction } from "ai";
+import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
 import {
-  getFastModel, getImageEditModel, getReasoningModel, getSystem1Model, getVisionModel,
+  getFastModel, getGatewayImageModel, getImageEditModel, getReasoningModel, getSystem1DecisionModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
 import { searchStoreProducts } from "../../ai/tools/tavilySearch";
@@ -28,27 +28,69 @@ export async function runSystem1Precheck(params: {
   keptCount: number;
 }) {
   const started = performance.now();
-  const classify = async (model: ReturnType<typeof getSystem1Model>) => {
-    const { output } = await generateText({
-      model,
-      system: spacePrompts.system1,
-      prompt: JSON.stringify(params),
-      output: Output.object({ schema: system1DecisionSchema }),
-      abortSignal: AbortSignal.timeout(8_000),
-      maxRetries: 0,
-    });
-    return {
-      ...output,
-      route: params.isIteration ? output.route : "full_pipeline" as const,
-      latencyMs: Math.round(performance.now() - started),
-    };
-  };
-  try {
-    return await classify(getSystem1Model());
-  } catch (error) {
-    if (!process.env.AI_GATEWAY_API_KEY) throw error;
-    return classify(getFastModel());
+  const decisionModel = getSystem1DecisionModel();
+
+  if (decisionModel) {
+    try {
+      const { answers } = await experimental_decide({
+        model: decisionModel,
+        state: JSON.stringify(params),
+        questions: {
+          viable: {
+            type: "boolean",
+            instructions: "True if requested furniture can physically fit in the room dimensions and budget.",
+          },
+          route: {
+            type: "choice",
+            instructions: "Choose the minimal pipeline route needed for this instruction.",
+            criteria: {
+              re_search_item: "Only one furniture item needs replacement or resizing",
+              re_layout: "Dimensions or openings changed without searching new items",
+              re_render: "Only visual style or lighting image needs regeneration",
+              full_pipeline: "Initial space design or complete room style overhaul",
+            },
+          },
+        },
+        abortSignal: AbortSignal.timeout(8_000),
+        maxRetries: 0,
+      });
+
+      const viableProb = answers.viable.type === "boolean" ? answers.viable.probability : 0.8;
+      const route =
+        params.isIteration && answers.route.type === "choice"
+          ? iterationRouteSchema.parse(answers.route.choice)
+          : ("full_pipeline" as const);
+      const routeProb =
+        answers.route.type === "choice" ? (answers.route.probabilities?.[route] ?? 0) : 1;
+
+      return {
+        viable: viableProb >= 0.35,
+        route,
+        warning:
+          viableProb < 0.35
+            ? "Espacio muy justo para las piezas solicitadas; validando medidas exactas."
+            : "",
+        reason: `System 1 (${Math.round(viableProb * 100)}% viable · ruta ${route} ${Math.round(routeProb * 100)}%)`,
+        latencyMs: Math.round(performance.now() - started),
+      };
+    } catch {
+      // Fallback transparently to fast Groq structured check
+    }
   }
+
+  const { output } = await generateText({
+    model: getFastModel(),
+    system: spacePrompts.system1,
+    prompt: JSON.stringify(params),
+    output: Output.object({ schema: system1DecisionSchema }),
+    abortSignal: AbortSignal.timeout(8_000),
+    maxRetries: 0,
+  });
+  return {
+    ...output,
+    route: params.isIteration ? output.route : ("full_pipeline" as const),
+    latencyMs: Math.round(performance.now() - started),
+  };
 }
 
 const roomDimension = z.number().int().min(PHYSICS_RULES.minRoomCm).max(PHYSICS_RULES.maxRoomCm);
@@ -232,8 +274,49 @@ interface DesignContext {
   instruction?: string;
 }
 
+function decodeDataUrlToBytes(photo: string): Uint8Array | string {
+  const match = photo.match(/^data:[^;]+;base64,(.+)$/);
+  if (!match?.[1]) return photo;
+  return Uint8Array.from(Buffer.from(match[1], "base64"));
+}
+
 export async function runVisualRedesignAgent(params: DesignContext & { primaryPhoto: string }): Promise<string | null> {
   const { primaryPhoto, items, ...context } = params;
+  const activeItems = items
+    .filter((item) => item.fitStatus !== "conflict")
+    .map((item) => `${item.name} (${item.widthCm}x${item.depthCm}cm)`)
+    .join(", ");
+
+  const gatewayImageModel = getGatewayImageModel();
+  if (gatewayImageModel) {
+    try {
+      const promptText = [
+        "Keep the exact room walls, ceiling, window position, door frame, floor perspective and camera angle from the input image.",
+        `Redesign into style "${context.style}" for goal "${context.goal}".`,
+        activeItems ? `Include naturally arranged furniture: ${activeItems}.` : "",
+        context.instruction ? `Adjustment: ${context.instruction}.` : "",
+        "Photorealistic architectural daylight, clean tidy space, no text or watermarks.",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      const result = await generateImage({
+        model: gatewayImageModel,
+        prompt: {
+          text: promptText,
+          images: [decodeDataUrlToBytes(primaryPhoto)],
+        },
+        abortSignal: AbortSignal.timeout(30_000),
+        maxRetries: 0,
+      });
+
+      const image = result.images[0];
+      return image ? `data:${image.mediaType};base64,${image.base64}` : null;
+    } catch {
+      return null;
+    }
+  }
+
   try {
     const result = await generateText({
       model: getImageEditModel(),

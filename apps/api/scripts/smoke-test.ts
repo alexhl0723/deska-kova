@@ -1,13 +1,49 @@
-import { google } from "@ai-sdk/google";
+import { deflateSync } from "node:zlib";
 import { groq } from "@ai-sdk/groq";
 import { AI_MODELS } from "@deskathon/shared";
-import { APICallError, gateway, generateText, type LanguageModel } from "ai";
+import { APICallError, experimental_decide, gateway, generateImage, generateText, type LanguageModel } from "ai";
 
-// A synthetic 128×128 PNG with a blue square on a white background.
-const testImage = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAGcSURBVHhe7dIxEYBAAAPBt4YcZKMEegxskduZNKnvvJl2/ke2FMC4AhhXAOMKYFwBjCuAcQUwrgDGFcC4AhhXAOMKYFwBjCuAcQUwrgDGFcC4AhhXAOMKYFwBjCuAcQUwrgDGFcC4AhhXAOMKYFwBjCuAcTyA636mpxUAnlYAeFoB4GkFgKcVAJ5WAHhaAeBpBYCnFQCeVgB4WgHgaQWApxUAnlYAeFoB4GkFgKcVAJ5WAHhaAeBpBYCnFQCeVgB4WgHgaQWApxUAnlYAeFoB4GkFgKcVAJ5WAHhaAeBpBYCnFQCeVgB4WgHgaQWApxUAnlYAeFoB4GkFgKcVAJ5WAHhaAeBpBYCnFQCeVgB4WgHgaQWApxUAnlYAeFoB4Gk8gFgFMK4AxhXAuAIYVwDjCmBcAYwrgHEFMK4AxhXAuAIYVwDjCmBcAYwrgHEFMK4AxhXAuAIYVwDjCmBcAYwrgHEFMK4AxhXAuAIYVwDjCmBcAYz7AEru7YrLw82tAAAAAElFTkSuQmCC",
-  "base64",
-);
+function createBluePng(size = 256): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, "ascii");
+    out.set(data, 8);
+    let crc = 0xffffffff;
+    for (let i = 4; i < 8 + data.length; i++) crc = crcTable[(crc ^ out[i]!) & 0xff]! ^ (crc >>> 8);
+    out.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc(size * (1 + size * 3));
+  for (let y = 0; y < size; y++) {
+    const row = y * (1 + size * 3);
+    for (let x = 0; x < size; x++) {
+      const px = row + 1 + x * 3;
+      raw[px] = 30;
+      raw[px + 1] = 100;
+      raw[px + 2] = 220;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const testImage = createBluePng(256);
 
 class CheckFailure extends Error {}
 
@@ -32,6 +68,7 @@ async function check(
     if (signal.aborted) detail = "request timed out";
     else if (error instanceof CheckFailure) detail = error.message;
     else if (APICallError.isInstance(error) && error.statusCode) detail = `HTTP ${error.statusCode}`;
+    else if (error instanceof Error && error.message) detail = error.message;
     console.error(`FAIL ${name} (${Math.round(performance.now() - start)} ms): ${detail}`);
     process.exitCode = 1;
   }
@@ -53,43 +90,47 @@ await check("Groq", "GROQ_API_KEY", (_, signal) =>
   checkText(groq(AI_MODELS.groqFast), "Reply with only OK.", /^OK[.!]?$/i, signal),
 );
 
-await check("System 1 via AI Gateway", "AI_GATEWAY_API_KEY", (_, signal) =>
-  checkText(
-    gateway(AI_MODELS.system1Gateway),
-    "Room 300x400cm with bed 140x190cm and desk 120x60cm. Reply only VIABLE or IMPOSSIBLE.",
-    /^(VIABLE|IMPOSSIBLE)[.!]?$/i,
-    signal,
-  ),
-);
-
-const image = { type: "image", image: testImage, mediaType: "image/png" } as const;
-
-await check("Gemini Vision", "GOOGLE_GENERATIVE_AI_API_KEY", async (_, abortSignal) => {
-  const { text } = await generateText({
-    model: google(AI_MODELS.googleVision),
-    messages: [{
-      role: "user",
-      content: [image, { type: "text", text: "What color is the square? Reply only with the color in English." }],
-    }],
-    maxRetries: 0,
+await check("System 1 (liquid/d1.2 via AI Gateway)", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const { answers } = await experimental_decide({
+    model: gateway.decision(AI_MODELS.system1Gateway),
+    state: "Room 300x400cm with bed 140x190cm and desk 120x60cm.",
+    questions: {
+      viable: { type: "boolean", instructions: "True if bed and desk fit physically in the room." },
+    },
     abortSignal,
+    maxRetries: 0,
   });
-  if (!/\bblue\b/i.test(text)) throw new CheckFailure("the model did not identify the blue square");
-  return "identified the blue square";
+  const prob = answers.viable.type === "boolean" ? answers.viable.probability : 0;
+  return `viable=${Math.round(prob * 100)}%`;
 });
 
-await check("Gemini Image Edit", "GOOGLE_GENERATIVE_AI_API_KEY", async (_, abortSignal) => {
-  const { files } = await generateText({
-    model: google(AI_MODELS.googleImageEdit),
+const image = { type: "file", data: testImage, mediaType: "image/png" } as const;
+
+await check("Gemini Vision (via AI Gateway)", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const { text } = await generateText({
+    model: gateway(`google/${AI_MODELS.googleVision}`),
     messages: [{
       role: "user",
-      content: [image, { type: "text", text: "Change the blue square to red. Return the edited image." }],
+      content: [image, { type: "text", text: "What color is the image? Reply only with the color in English." }],
     }],
-    providerOptions: { google: { responseModalities: ["IMAGE"] } },
     maxRetries: 0,
     abortSignal,
   });
-  const edited = files.find((file) => file.mediaType.startsWith("image/") && file.uint8Array.length > 0);
+  if (!/\bblue\b/i.test(text)) throw new CheckFailure(`unexpected color: ${text}`);
+  return "identified blue";
+});
+
+await check("Flux Kontext Image Edit (via AI Gateway)", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const { images } = await generateImage({
+    model: gateway.image(AI_MODELS.gatewayImageEdit),
+    prompt: {
+      text: "Change the blue background to warm wood texture. Return the edited image.",
+      images: [testImage],
+    },
+    maxRetries: 0,
+    abortSignal,
+  });
+  const edited = images.find((file) => file.mediaType.startsWith("image/") && file.uint8Array.length > 0);
   if (!edited) throw new CheckFailure("no edited image was returned");
   return `${edited.mediaType}, ${edited.uint8Array.length} bytes`;
 });

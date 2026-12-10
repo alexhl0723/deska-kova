@@ -4,9 +4,9 @@ import { AI_MODELS } from "@deskathon/shared";
 import { gateway } from "ai";
 
 function getGoogleModel(model: string) {
-  return process.env.GOOGLE_GENERATIVE_AI_API_KEY || !process.env.AI_GATEWAY_API_KEY
-    ? google(model)
-    : gateway(`google/${model}`);
+  return process.env.AI_GATEWAY_API_KEY
+    ? gateway(`google/${model}`)
+    : google(model);
 }
 
 export function getFastModel() {
@@ -23,16 +23,20 @@ export function getReasoningModel() {
   return getGoogleModel(AI_MODELS.googleFast);
 }
 
-export function getSystem1Model() {
-  return process.env.AI_GATEWAY_API_KEY ? gateway(AI_MODELS.system1Gateway) : getFastModel();
+export function getSystem1DecisionModel() {
+  return process.env.AI_GATEWAY_API_KEY ? gateway.decision(AI_MODELS.system1Gateway) : null;
 }
 
 export function getVisionModel() {
   return getGoogleModel(AI_MODELS.googleVision);
 }
 
+export function getGatewayImageModel() {
+  return process.env.AI_GATEWAY_API_KEY ? gateway.image(AI_MODELS.gatewayImageEdit) : null;
+}
+
 export function getImageEditModel() {
-  return getGoogleModel(AI_MODELS.googleImageEdit);
+  return google(AI_MODELS.googleImageEdit);
 }
 
 export function getActiveModelName() {
