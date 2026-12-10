@@ -1,0 +1,29 @@
+{
+  "name": "@deskathon/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.129",
+    "@ai-sdk/groq": "^4.0.90",
+    "@clerk/backend": "^3.33.1",
+    "@deskathon/db": "workspace:*",
+    "@deskathon/shared": "workspace:*",
+    "@elysiajs/cors": "^1.4.3",
+    "ai": "^7.0.185",
+    "elysia": "^1.4.32",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}
