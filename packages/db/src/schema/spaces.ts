@@ -1,5 +1,5 @@
 import { boolean, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
-import type { KeptItem, Opening, PhysicalCheck } from "../../../shared/src";
+import type { FixedObstacle, InferredOpening, InferredProjection, KeptItem, Opening, PhysicalCheck } from "../../../shared/src";
 import { users } from "./users";
 
 export interface SpatialAnalysisData {
@@ -8,6 +8,13 @@ export interface SpatialAnalysisData {
   naturalLightDirection: string;
   existingFeatures: string[];
   recommendedZones: string[];
+  inferredOpenings?: InferredOpening[];
+  inferredProjections?: InferredProjection[];
+  effectiveOpenings?: Opening[];
+  openingsEstimated?: boolean;
+  dimensionsEstimated?: boolean;
+  allowBunkBed?: boolean;
+  fixedObstacles?: FixedObstacle[];
 }
 
 export interface WeekendStep {

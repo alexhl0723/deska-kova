@@ -234,7 +234,7 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
   const isLatest = selectedVersion !== null && selectedVersion === detail?.latestIteration?.version;
 
   return (
-    <div className={result ? "pb-44 sm:pb-36 print:pb-0" : ""}>
+    <div>
       <div className="no-print mb-7 flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-xs font-semibold text-[var(--ink-secondary)]">

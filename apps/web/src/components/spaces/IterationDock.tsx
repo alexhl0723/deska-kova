@@ -66,8 +66,8 @@ export function IterationDock({
   const editsDisabled = busy || editingPastVersion;
 
   return (
-    <aside aria-label="Controles de iteración" className="no-print fixed inset-x-0 bottom-0 z-20 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
-      <div className="mx-auto max-h-[55dvh] max-w-6xl overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-white p-3 shadow-[0_8px_36px_#18171524]">
+    <aside aria-label="Controles de iteración" className="no-print mt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <div className="rounded-xl border border-[var(--border-strong)] bg-white p-3">
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label="Versión de la propuesta" value={selectedVersion} onChange={(event) => onVersionChange(Number(event.currentTarget.value))} className={control}>
             {versions.map((version) => <option key={version} value={version}>v{version}</option>)}

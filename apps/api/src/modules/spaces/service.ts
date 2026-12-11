@@ -7,11 +7,11 @@ import {
   type AgentProgressEvent, type CreateSpaceProjectInput, type IterateSpaceInput,
 } from "@deskathon/shared";
 import {
-  findCompactReplacement, keptFurniture, runProductFinderAgent, runSpatialVisionAgent,
+  bunkBedPreference, findCompactReplacement, isUnrequestedBunkBed, keptFurniture, runProductFinderAgent, runSpatialVisionAgent,
   runSystem1Precheck, runVisualRedesignAgent, runWeekendPlanAgent,
 } from "./agents";
 import { DEMO_SPACES } from "./demos";
-import { solveRoomLayout, type FurnitureCandidate } from "./physics";
+import { solveRoomLayout, wallSpanCm, type FurnitureCandidate } from "./physics";
 
 export class SpacePipelineError extends Error {}
 
@@ -186,10 +186,14 @@ export async function executeSpacePipeline(params: {
   });
   const layoutChanged = patch?.widthCm !== undefined || patch?.lengthCm !== undefined ||
     patch?.openings !== undefined || patch?.keptItems !== undefined;
+  const previousBunkBedPreference = (reusePrevious ? previous.spatialAnalysisJson?.allowBunkBed : undefined) ??
+    bunkBedPreference(project.goal) ?? false;
+  const allowBunkBed = (target ? undefined : bunkBedPreference(patch?.instruction)) ?? previousBunkBedPreference;
   const budgetExceeded = previousItems.reduce((sum, item) => sum + item.price, 0) > project.budgetAmount;
   let route = decision.route;
   if (target) route = "re_search_item";
   else if (!reusePrevious) route = "full_pipeline";
+  else if (allowBunkBed !== previousBunkBedPreference) route = "full_pipeline";
   else if (patch?.forceRoute) route = patch.forceRoute;
   else if (budgetExceeded || (patch?.style && patch.style !== detail.project.style)) route = "full_pipeline";
   else if (layoutChanged) route = "re_layout";
@@ -207,6 +211,7 @@ export async function executeSpacePipeline(params: {
     style: project.style,
     country: project.country === "MX" ? "MX" as const : "PE" as const,
     instruction: patch?.instruction,
+    allowBunkBed,
   };
   const canParallelizeSearch = Boolean(
     project.widthCm &&
@@ -217,7 +222,7 @@ export async function executeSpacePipeline(params: {
   );
   let candidates = [
     ...(patch?.keptItems ? keptFurniture(project.keptItemsJson, productContext.country) : previousItems.filter((item) => item.isKept)),
-    ...previousItems.filter((item) => !item.isKept),
+    ...previousItems.filter((item) => !item.isKept && !isUnrequestedBunkBed(`${item.category} ${item.name}`, allowBunkBed)),
   ];
 
   const searchNeeded = route === "full_pipeline" || route === "re_search_item";
@@ -233,6 +238,7 @@ export async function executeSpacePipeline(params: {
         goal: project.goal,
         widthCm: project.widthCm,
         lengthCm: project.lengthCm,
+        openings: project.openingsJson,
       }).then((res) => {
         emit({ step: "spatial", status: "done", summary: res.naturalLightDirection, latencyMs: Math.round(performance.now() - tSpatial) });
         return res;
@@ -258,7 +264,7 @@ export async function executeSpacePipeline(params: {
     spatial = spatialRes;
     candidates = foundCandidates;
   } else {
-    if (!spatial || route === "full_pipeline") {
+    if (!spatial || !spatial.inferredOpenings || route === "full_pipeline") {
       emit({ step: "spatial", status: "running", summary: "Analizando las fotos y la luz natural…" });
       const started = performance.now();
       spatial = await runSpatialVisionAgent({
@@ -266,6 +272,7 @@ export async function executeSpacePipeline(params: {
         goal: project.goal,
         widthCm: project.widthCm,
         lengthCm: project.lengthCm,
+        openings: project.openingsJson,
       });
       emit({ step: "spatial", status: "done", summary: spatial.naturalLightDirection, latencyMs: Math.round(performance.now() - started) });
     } else {
@@ -313,13 +320,26 @@ export async function executeSpacePipeline(params: {
     widthCm: spatial.estimatedWidthCm,
     lengthCm: spatial.estimatedLengthCm,
     openings: project.openingsJson,
+    inferredOpenings: spatial.inferredOpenings,
+    inferredProjections: spatial.inferredProjections,
   };
+  if (room.openings.some((opening) => opening.offsetCm + opening.widthCm > wallSpanCm(opening.wall, room.widthCm, room.lengthCm))) {
+    throw new SpacePipelineError("Revisa las aberturas: hay una puerta o ventana que excede el largo de su muro.");
+  }
 
   emit({ step: "physics", status: "running", summary: "Calculando plano, colisiones y holguras…" });
   const started = performance.now();
   const priorPhysics = reusePrevious ? previous.physicalChecksJson : null;
-  let layout = route === "re_render" && !layoutChanged && priorPhysics
-    ? { items: detail.items.map((item) => placedFurnitureSchema.parse(item)), physics: priorPhysics, oversizedItemIds: [] }
+  let layout = route === "re_render" && !layoutChanged && priorPhysics && candidates.length === previousItems.length &&
+    spatial.effectiveOpenings && spatial.fixedObstacles
+    ? {
+        items: detail.items.map((item) => placedFurnitureSchema.parse(item)),
+        physics: priorPhysics,
+        oversizedItemIds: [],
+        openings: spatial.effectiveOpenings,
+        openingsEstimated: Boolean(spatial.openingsEstimated),
+        fixedObstacles: spatial.fixedObstacles,
+      }
     : solveRoomLayout({ ...room, candidates });
   const oversized = new Set(layout.oversizedItemIds);
   const compactTargets = candidates.filter((item) => !item.isKept && oversized.has(item.id));
@@ -343,32 +363,29 @@ export async function executeSpacePipeline(params: {
   });
 
   const design = { ...productContext, goal: project.goal, items: layout.items };
-  const reuseImage = route === "re_layout" && !patch?.keptItems && previous?.afterImageData;
-  let afterImageData = reuseImage || null;
-  const needVisual = !afterImageData;
-  const needWeekendPlan = !(reuseImage && previous?.weekendPlanJson.length);
-
-  if (needVisual) {
-    emit({ step: "visual", status: "running", summary: "Editando la foto original del espacio…" });
-  }
+  emit({ step: "visual", status: "running", summary: "Editando la foto y verificando la geometría y los muebles…" });
   const visualStarted = performance.now();
-  const [renderedImage, weekendPlan] = await Promise.all([
-    needVisual
-      ? runVisualRedesignAgent({ ...design, primaryPhoto: project.photosJson[0] ?? "" }).then((img) => {
-          emit({
-            step: "visual",
-            status: img ? "done" : "warning",
-            summary: img ? "Rediseño visual listo." : "Render no disponible. El plano y la lista de compras siguen disponibles.",
-            latencyMs: Math.round(performance.now() - visualStarted),
-          });
-          return img;
-        })
-      : Promise.resolve(afterImageData),
-    needWeekendPlan
-      ? runWeekendPlanAgent(design)
-      : Promise.resolve(previous!.weekendPlanJson),
+  const [afterImageData, weekendPlan] = await Promise.all([
+    runVisualRedesignAgent({
+      ...design,
+      ...room,
+      heightCm: project.heightCm,
+      openings: layout.openings,
+      fixedObstacles: layout.fixedObstacles,
+      existingFeatures: spatial.existingFeatures,
+      primaryPhoto: project.photosJson[0] ?? "",
+      signal: params.signal,
+    }).then((img) => {
+      emit({
+        step: "visual",
+        status: img ? "done" : "warning",
+        summary: img ? "Rediseño visual listo." : "La propuesta visual no pudo validarse. El plano y la lista de compras siguen disponibles.",
+        latencyMs: Math.round(performance.now() - visualStarted),
+      });
+      return img;
+    }),
+    runWeekendPlanAgent(design),
   ]);
-  afterImageData = renderedImage;
 
   params.signal?.throwIfAborted();
   const db = getDb();
@@ -396,10 +413,17 @@ export async function executeSpacePipeline(params: {
     system1Route: route,
     system1LatencyMs: decision.latencyMs,
     system1Reason: decision.reason,
-    spatialAnalysisJson: spatial,
+    spatialAnalysisJson: {
+      ...spatial,
+      effectiveOpenings: layout.openings,
+      openingsEstimated: layout.openingsEstimated,
+      dimensionsEstimated: project.widthCm === null || project.lengthCm === null,
+      allowBunkBed: productContext.allowBunkBed,
+      fixedObstacles: layout.fixedObstacles,
+    },
     physicalChecksJson: layout.physics,
     afterImageData,
-    totalCost: layout.items.reduce((sum, item) => sum + item.price, 0),
+    totalCost: layout.items.reduce((sum, item) => sum + (item.fitStatus === "conflict" ? 0 : item.price), 0),
     weekendPlanJson: weekendPlan,
     status: afterImageData ? "completed" : "partial",
   }).returning();

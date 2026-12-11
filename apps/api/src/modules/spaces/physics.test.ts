@@ -118,8 +118,8 @@ describe("solveRoomLayout", () => {
   });
 
   it.each([
-    ["door", "north", 80],
-    ["door", "south", 80],
+    ["door", "north", 90],
+    ["door", "south", 90],
     ["window", "north", 30],
     ["window", "south", 30],
   ] as const)("keeps the %s access strip on the %s wall free", (kind, wall, accessCm) => {
@@ -132,6 +132,55 @@ describe("solveRoomLayout", () => {
 
     expect(result.physics.status).toBe("ok");
     expect(result.items[0]?.yCm).toBe(wall === "north" ? accessCm : 0);
+  });
+
+  it("projects inferred openings onto the walls and keeps the door swing free when no measurements were entered", () => {
+    const result = solveRoomLayout({
+      widthCm: 150,
+      lengthCm: 160,
+      openings: [],
+      inferredOpenings: [
+        { kind: "door", wall: "north", offsetRatio: 0.1, spanRatio: 0.6 },
+        { kind: "window", wall: "west", offsetRatio: 0.25, spanRatio: 0.25 },
+      ],
+      candidates: [{ ...cabinet("cabinet"), depthCm: 70 }],
+    });
+
+    expect(result.openingsEstimated).toBe(true);
+    expect(result.openings).toEqual([
+      { id: "inferred-1", kind: "door", wall: "north", offsetCm: 15, widthCm: 90 },
+      { id: "inferred-2", kind: "window", wall: "west", offsetCm: 40, widthCm: 40 },
+    ]);
+    expect(result.items[0]).toMatchObject({ xCm: 0, yCm: 90, rotationDeg: 0, fitStatus: "ok" });
+  });
+
+  it("uses exact openings in preference to inferred openings", () => {
+    const door = { id: "manual", kind: "door", wall: "east", offsetCm: 40, widthCm: 95 } as const;
+    const result = solveRoomLayout({
+      widthCm: 200,
+      lengthCm: 160,
+      openings: [door],
+      inferredOpenings: [{ kind: "door", wall: "west", offsetRatio: 0, spanRatio: 0.6 }],
+      candidates: [{ ...cabinet("cabinet"), widthCm: 105, depthCm: 105 }],
+    });
+
+    expect(result.openings).toEqual([door]);
+    expect(result.openingsEstimated).toBe(false);
+    expect(result.items[0]).toMatchObject({ xCm: 0, yCm: 0, rotationDeg: 0, fitStatus: "ok" });
+  });
+
+  it("reserves and reports the same footprint for an inferred pillar", () => {
+    const result = solveRoomLayout({
+      widthCm: 200,
+      lengthCm: 160,
+      openings: [],
+      inferredProjections: [{ label: "Pilar", wall: "west", offsetRatio: 0, spanRatio: 0.25, depthRatio: 0.25 }],
+      candidates: [cabinet("cabinet")],
+    });
+
+    expect(result.fixedObstacles).toEqual([{ label: "Pilar", xCm: 0, yCm: 0, widthCm: 50, depthCm: 40 }]);
+    expect(result.items[0]?.fitStatus).toBe("ok");
+    expect(result.items[0]!.xCm >= 50 || result.items[0]!.yCm >= 40).toBe(true);
   });
 
   it("rotates a piece when its unrotated width exceeds the room", () => {

@@ -115,6 +115,7 @@ function MeasuresDialog({ initial, onClose, onApply }: {
                 <Plus aria-hidden="true" size={15} /> Añadir abertura
               </button>
             </div>
+            <p className="text-xs text-[var(--ink-secondary)]">Usa la primera foto como referencia. Norte es el fondo, sur el frente, oeste la izquierda y este la derecha. Mide desde el extremo oeste en los muros norte y sur, y desde el extremo norte en los muros este y oeste.</p>
             {openings.map((opening, index) => (
               <fieldset key={opening.id} aria-label={`Abertura ${index + 1}`} className={cardClass}>
                 <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">

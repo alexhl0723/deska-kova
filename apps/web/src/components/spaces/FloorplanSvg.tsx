@@ -22,21 +22,23 @@ function openingTransform(opening: Opening, width: number, length: number) {
 const itemColors = {
   ok: "var(--check-pass-border)",
   tight: "var(--check-tight-border)",
-  conflict: "var(--check-conflict-border)",
 };
 
 export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: FloorplanSvgProps) {
   const id = useId();
-  const { widthCm: width, lengthCm: length, items, openings, physics } = floorplan;
+  const { widthCm: width, lengthCm: length, items, openings, openingsEstimated, fixedObstacles, physics } = floorplan;
+  const placedItems = items.filter((item) => item.fitStatus !== "conflict");
   const unit = Math.max(width, length) / 38;
   const margin = unit * 4;
+  const canvas = Math.max(width, length) + margin * 2;
 
   return (
     <figure className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[#F2F0EB]">
       <svg
-        viewBox={`${-margin} ${-margin} ${width + margin * 2} ${length + margin * 2}`}
+        viewBox={`${(width - canvas) / 2} ${(length - canvas) / 2} ${canvas} ${canvas}`}
+        preserveAspectRatio="xMidYMid meet"
         aria-labelledby={`${id}-title`}
-        className="block max-h-[32rem] w-full"
+        className="mx-auto block aspect-square w-full max-w-[32rem]"
       >
         <title id={`${id}-title`}>{`Plano a escala de ${width} × ${length} cm`}</title>
         <defs>
@@ -47,7 +49,13 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
         <rect width={width} height={length} fill="#fff" />
         <rect width={width} height={length} fill={`url(#${id}-grid)`} />
 
-        {items.map((item) => {
+        {fixedObstacles?.map(({ label, xCm, yCm, widthCm, depthCm }, index) => (
+          <rect key={index} x={xCm} y={yCm} width={widthCm} height={depthCm} fill="#BDB8AC" stroke="#6B6862" vectorEffect="non-scaling-stroke">
+            <title>{`${label} · posición estimada`}</title>
+          </rect>
+        ))}
+
+        {placedItems.map((item) => {
           const rotated = item.rotationDeg === 90 || item.rotationDeg === 270;
           const itemWidth = rotated ? item.depthCm : item.widthCm;
           const itemDepth = rotated ? item.widthCm : item.depthCm;
@@ -72,7 +80,7 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
               <rect
                 width={itemWidth}
                 height={itemDepth}
-                fill={active ? "var(--accent-soft)" : itemColors[item.fitStatus]}
+                fill={active ? "var(--accent-soft)" : item.fitStatus === "tight" ? itemColors.tight : itemColors.ok}
                 stroke={active ? "var(--accent-primary)" : "#6B6862"}
                 strokeWidth={active ? 2.5 : 1}
                 strokeDasharray={item.isKept ? "4 3" : undefined}
@@ -100,14 +108,15 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
         {openings.map((opening) => {
           const span = opening.widthCm;
           const inset = unit / 3;
+          const swing = Math.min(span, opening.wall === "north" || opening.wall === "south" ? length : width);
           return (
             <g key={opening.id} transform={openingTransform(opening, width, length)} fill="none" pointerEvents="none">
-              <title>{`${opening.kind === "door" ? "Puerta" : "Ventana"} de ${span} cm`}</title>
-              <path d={`M0 0H${span}`} stroke="#F2F0EB" strokeWidth="4" vectorEffect="non-scaling-stroke" />
+              <title>{`${opening.kind === "door" ? "Puerta" : "Ventana"} de ${span} cm${openingsEstimated ? " (estimada)" : ""}`}</title>
+              <path d={`M0 0H${span}`} stroke="#F2F0EB" strokeWidth="5" vectorEffect="non-scaling-stroke" />
               {opening.kind === "door" ? (
-                <path d={`M0 0V${span} A${span} ${span} 0 0 0 ${span} 0`} stroke="#6B6862" vectorEffect="non-scaling-stroke" />
+                <path d={`M0 0V${swing} A${swing} ${swing} 0 0 0 ${swing} 0`} stroke="#6B4A30" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" />
               ) : (
-                <path d={`M0 ${-inset}H${span}V${inset}H0Z M0 0H${span}`} stroke="#244A5A" vectorEffect="non-scaling-stroke" />
+                <path d={`M0 ${-inset}H${span}V${inset}H0Z M0 0H${span}`} stroke="#244A5A" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
               )}
             </g>
           );
@@ -125,12 +134,15 @@ export function FloorplanSvg({ floorplan, hoveredItemId, onHoverItem }: Floorpla
       <figcaption className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-4 py-3 text-sm">
         <div>
           <span className="font-semibold">{physics.summary}</span>
-          <span className="ml-2 text-[var(--ink-secondary)]">Paso mínimo <span className="font-metric">{physics.minClearanceCm} cm</span></span>
+          {physics.status !== "conflict" && placedItems.length > 1 && <span className="ml-2 text-[var(--ink-secondary)]">Paso mínimo <span className="font-metric">{physics.minClearanceCm} cm</span></span>}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-secondary)]">
           <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-[#6B6862] bg-[var(--check-pass-border)]" />Encaja</span>
           <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-[#6B6862] bg-[var(--check-tight-border)]" />Justo</span>
           <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-dashed border-[#6B6862] bg-white" />Conservado</span>
+          {openings.some(({ kind }) => kind === "door") && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="w-3 border-t border-dashed border-[#6B4A30]" />Puerta{openingsEstimated ? " estimada" : ""}</span>}
+          {openings.some(({ kind }) => kind === "window") && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="w-3 border-t-2 border-[#244A5A]" />Ventana{openingsEstimated ? " estimada" : ""}</span>}
+          {!!fixedObstacles?.length && <span className="inline-flex items-center gap-1.5"><span aria-hidden className="size-2.5 rounded-xs border border-[#6B6862] bg-[#BDB8AC]" />Saliente estimado</span>}
         </div>
       </figcaption>
     </figure>

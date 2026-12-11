@@ -1,6 +1,9 @@
 import {
   PHYSICS_RULES,
   type FitStatus,
+  type FixedObstacle,
+  type InferredOpening,
+  type InferredProjection,
   type Opening,
   type PhysicalCheck,
   type PlacedFurniture,
@@ -15,6 +18,8 @@ interface LayoutInput {
   widthCm: number;
   lengthCm: number;
   openings: Opening[];
+  inferredOpenings?: InferredOpening[];
+  inferredProjections?: InferredProjection[];
   candidates: FurnitureCandidate[];
 }
 
@@ -22,6 +27,9 @@ interface LayoutResult {
   items: PlacedFurniture[];
   physics: PhysicalCheck;
   oversizedItemIds: string[];
+  openings: Opening[];
+  openingsEstimated: boolean;
+  fixedObstacles: FixedObstacle[];
 }
 
 interface Rect {
@@ -37,19 +45,27 @@ interface Placement {
   clearance: number;
 }
 
-function openingZone(opening: Opening, width: number, length: number): Rect {
-  const access = opening.kind === "door" ? PHYSICS_RULES.doorSwingCm : PHYSICS_RULES.windowClearanceCm;
-  const { offsetCm, widthCm } = opening;
-  switch (opening.wall) {
+function wallRect(wall: Opening["wall"], offset: number, span: number, access: number, width: number, length: number): Rect {
+  switch (wall) {
     case "north":
-      return { x: offsetCm, y: 0, width: widthCm, depth: access };
+      return { x: offset, y: 0, width: span, depth: access };
     case "south":
-      return { x: offsetCm, y: length - access, width: widthCm, depth: access };
+      return { x: offset, y: length - access, width: span, depth: access };
     case "west":
-      return { x: 0, y: offsetCm, width: access, depth: widthCm };
+      return { x: 0, y: offset, width: access, depth: span };
     case "east":
-      return { x: width - access, y: offsetCm, width: access, depth: widthCm };
+      return { x: width - access, y: offset, width: access, depth: span };
   }
+}
+
+export function wallSpanCm(wall: Opening["wall"], width: number, length: number) {
+  return wall === "north" || wall === "south" ? width : length;
+}
+
+function inferredWallSegment(feature: InferredOpening | InferredProjection, wallSpan: number, min: number, max: number) {
+  const span = Math.min(wallSpan, max, Math.max(min, Math.round(feature.spanRatio * wallSpan)));
+  const offset = Math.min(wallSpan - span, Math.round(feature.offsetRatio * wallSpan));
+  return { span, offset };
 }
 
 function overlaps(a: Rect, b: Rect): boolean {
@@ -112,8 +128,24 @@ function findPlacement(
 }
 
 export function solveRoomLayout(params: LayoutInput): LayoutResult {
-  const { widthCm, lengthCm, openings, candidates } = params;
-  const zones = openings.map((opening) => openingZone(opening, widthCm, lengthCm));
+  const { widthCm, lengthCm, candidates } = params;
+  const openings = params.openings.length ? params.openings : (params.inferredOpenings ?? []).map((opening, index): Opening => {
+    const { span, offset } = inferredWallSegment(opening, wallSpanCm(opening.wall, widthCm, lengthCm), 40, 400);
+    return { id: `inferred-${index + 1}`, kind: opening.kind, wall: opening.wall, offsetCm: offset, widthCm: span };
+  });
+  const fixedObstacles = (params.inferredProjections ?? []).map((projection) => {
+    const wallSpan = wallSpanCm(projection.wall, widthCm, lengthCm);
+    const { span, offset } = inferredWallSegment(projection, wallSpan, 1, wallSpan);
+    const perpendicularSpan = widthCm + lengthCm - wallSpan;
+    const access = Math.max(1, Math.round(projection.depthRatio * perpendicularSpan));
+    const { x, y, width, depth } = wallRect(projection.wall, offset, span, access, widthCm, lengthCm);
+    return { label: projection.label, xCm: x, yCm: y, widthCm: width, depthCm: depth };
+  });
+  const zones = openings.map(({ wall, offsetCm, widthCm: span, kind }) => {
+    const access = kind === "door" ? Math.max(PHYSICS_RULES.doorSwingCm, span) : PHYSICS_RULES.windowClearanceCm;
+    return wallRect(wall, offsetCm, span, access, widthCm, lengthCm);
+  });
+  zones.push(...fixedObstacles.map(({ xCm, yCm, widthCm, depthCm }) => ({ x: xCm, y: yCm, width: widthCm, depth: depthCm })));
   const ordered = [...candidates].sort((a, b) => {
     if (a.isKept !== b.isKept) return a.isKept ? -1 : 1;
     return b.widthCm * b.depthCm - a.widthCm * a.depthCm;
@@ -160,7 +192,8 @@ export function solveRoomLayout(params: LayoutInput): LayoutResult {
       }
     }
 
-    placed.push(rect);
+    if (fitStatus === "conflict") unresolvedKeptItem ||= item.isKept;
+    else placed.push(rect);
     items.push({ ...item, xCm: rect.x, yCm: rect.y, rotationDeg, fitStatus, fitNote });
   }
 
@@ -176,5 +209,8 @@ export function solveRoomLayout(params: LayoutInput): LayoutResult {
     items,
     physics: { status, minClearanceCm, collisions, warnings, summary },
     oversizedItemIds,
+    openings,
+    openingsEstimated: !params.openings.length && openings.length > 0,
+    fixedObstacles,
   };
 }

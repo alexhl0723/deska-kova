@@ -5,7 +5,7 @@ import type { CurrencyCode, FitStatus, PlacedFurniture } from "@deskathon/shared
 const fitLabels: Record<FitStatus, { label: string; colors: string }> = {
   ok: { label: "Encaja", colors: "bg-[var(--check-pass-bg)] text-[var(--check-pass)]" },
   tight: { label: "Paso justo", colors: "bg-[var(--check-tight-bg)] text-[var(--check-tight)]" },
-  conflict: { label: "Colisión", colors: "bg-[var(--check-conflict-bg)] text-[var(--check-conflict)]" },
+  conflict: { label: "Fuera de la propuesta", colors: "bg-[var(--check-conflict-bg)] text-[var(--check-conflict)]" },
 };
 
 export function formatMoney(amount: number, currency: CurrencyCode) {
@@ -74,7 +74,7 @@ export function ShoppingListPanel({
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <h3 className="text-sm font-bold">{item.name}</h3>
-                  {!item.isKept && <span className="font-metric text-sm font-semibold">{formatMoney(item.price, item.currency)}</span>}
+                  {!item.isKept && item.fitStatus !== "conflict" && <span className="font-metric text-sm font-semibold">{formatMoney(item.price, item.currency)}</span>}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-metric text-[var(--ink-secondary)]">{item.widthCm} × {item.depthCm} cm</span>
@@ -87,7 +87,7 @@ export function ShoppingListPanel({
                 </div>
                 {item.fitNote && <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">{item.fitNote}</p>}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  {item.isKept ? (
+                  {item.fitStatus === "conflict" ? null : item.isKept ? (
                     <span className="text-[var(--ink-secondary)]">Mueble conservado</span>
                   ) : storeLink ? (
                     <a href={storeLink} target="_blank" rel="noopener noreferrer" className="font-semibold text-[var(--accent-primary)] underline underline-offset-4">

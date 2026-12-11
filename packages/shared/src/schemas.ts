@@ -20,6 +20,24 @@ export const openingSchema = z.object({
   widthCm: z.number().int().min(40).max(400),
 });
 
+export const inferredOpeningSchema = openingSchema.pick({ kind: true, wall: true }).extend({
+  offsetRatio: z.number().min(0).max(1),
+  spanRatio: z.number().gt(0).max(1),
+});
+
+export const inferredProjectionSchema = inferredOpeningSchema.omit({ kind: true }).extend({
+  label: z.string().min(1).max(100),
+  depthRatio: z.number().gt(0).max(1),
+});
+
+export const fixedObstacleSchema = z.object({
+  label: z.string(),
+  xCm: z.number().int().nonnegative(),
+  yCm: z.number().int().nonnegative(),
+  widthCm: z.number().int().positive(),
+  depthCm: z.number().int().positive(),
+});
+
 export const keptItemSchema = z.object({
   id: z.string(),
   name: z.string().trim().min(1).max(80),
@@ -86,6 +104,9 @@ export const floorplanDataSchema = z.object({
   widthCm: z.number().int().positive(),
   lengthCm: z.number().int().positive(),
   openings: z.array(openingSchema),
+  openingsEstimated: z.boolean().optional(),
+  dimensionsEstimated: z.boolean().optional(),
+  fixedObstacles: z.array(fixedObstacleSchema).optional(),
   items: z.array(placedFurnitureSchema),
   physics: physicalCheckSchema,
 });
@@ -114,6 +135,9 @@ export type WallSide = z.infer<typeof wallSideSchema>;
 export type FitStatus = z.infer<typeof fitStatusSchema>;
 export type IterationRoute = z.infer<typeof iterationRouteSchema>;
 export type Opening = z.infer<typeof openingSchema>;
+export type InferredOpening = z.infer<typeof inferredOpeningSchema>;
+export type InferredProjection = z.infer<typeof inferredProjectionSchema>;
+export type FixedObstacle = z.infer<typeof fixedObstacleSchema>;
 export type KeptItem = z.infer<typeof keptItemSchema>;
 export type CreateSpaceProjectInput = z.infer<typeof createSpaceProjectSchema>;
 export type IterateSpaceInput = z.infer<typeof iterateSpaceSchema>;

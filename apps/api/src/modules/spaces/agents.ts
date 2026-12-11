@@ -1,7 +1,7 @@
 import type { SpatialAnalysisData, WeekendStep } from "@deskathon/db";
 import {
-  COUNTRIES, PHYSICS_RULES, SPACE_STYLES, iterationRouteSchema,
-  type CountryCode, type KeptItem, type PlacedFurniture,
+  COUNTRIES, PHYSICS_RULES, SPACE_STYLES, inferredOpeningSchema, inferredProjectionSchema, iterationRouteSchema,
+  type CountryCode, type FixedObstacle, type KeptItem, type Opening, type PlacedFurniture,
 } from "@deskathon/shared";
 import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
@@ -133,8 +133,10 @@ const spatialSchema = z.object({
   estimatedWidthCm: roomDimension,
   estimatedLengthCm: roomDimension,
   naturalLightDirection: z.string(),
-  existingFeatures: z.array(z.string()).max(6),
+  existingFeatures: z.array(z.string()).max(12),
   recommendedZones: z.array(z.string()).max(4),
+  inferredOpenings: z.array(inferredOpeningSchema).max(6),
+  inferredProjections: z.array(inferredProjectionSchema).max(6),
 });
 
 // Inline uploads need no download. Remote images may only be passed through to a provider
@@ -145,11 +147,15 @@ const providerImageUrlsOnly: Experimental_DownloadFunction = async (requests) =>
     return null;
   });
 
+// Architectural projections only; standalone furniture belongs in keptItems rather than fixed floor obstacles.
+const MOVABLE_FURNITURE_RE = /\b(?:armarios?|roperos?|closets?|clósets?|estanter[ií]as?|libreros?|repisas?|camas?|literas?|camarotes?|escritorios?|mesas?|sillas?|sillones?|sof[aá]s?|veladores?|c[oó]modas?|muebles?|wardrobes?|closets?|shelves?|bookcases?|desks?|beds?|chairs?|nightstands?)\b/i;
+
 export async function runSpatialVisionAgent(params: {
   photos: string[];
   goal: string;
   widthCm: number | null;
   lengthCm: number | null;
+  openings: Opening[];
 }): Promise<SpatialAnalysisData> {
   const { photos, ...context } = params;
   const { output } = await generateText({
@@ -169,6 +175,7 @@ export async function runSpatialVisionAgent(params: {
   });
   return {
     ...output,
+    inferredProjections: output.inferredProjections.filter(({ label }) => !MOVABLE_FURNITURE_RE.test(label)),
     estimatedWidthCm: params.widthCm ?? output.estimatedWidthCm,
     estimatedLengthCm: params.lengthCm ?? output.estimatedLengthCm,
   };
@@ -183,6 +190,17 @@ const needSchema = z.object({
   targetBudgetShare: z.number().min(0.05).max(0.6),
 });
 const needsSchema = z.object({ items: z.array(needSchema).min(2).max(5) });
+const bunkBed = /\b(?:literas?|camarotes?|cuchetas?|camas? (?:altas?|de dos pisos|loft|superpuestas?)|bunk(?: beds?)?|loft beds?)\b/i;
+
+export function isUnrequestedBunkBed(label: string, allowBunkBed: boolean) {
+  return !allowBunkBed && bunkBed.test(label);
+}
+
+export function bunkBedPreference(intent?: string) {
+  const clauses = (intent ?? "").split(/[.!?;,]/).filter((clause) => bunkBed.test(clause));
+  if (!clauses.length) return undefined;
+  return !clauses.some((clause) => /\b(?:no|sin|evita|evitar|quita|quitar|descarta)\b/i.test(clause));
+}
 const productSchema = z.object({
   name: z.string().min(2),
   widthCm: furnitureDimension,
@@ -213,14 +231,15 @@ async function findProduct(params: {
   country: CountryCode;
   style: string;
   instruction?: string;
+  allowBunkBed: boolean;
 }): Promise<FurnitureCandidate | null> {
   if (params.budgetAmount <= 0) return null;
   const { currency } = COUNTRIES[params.country];
-  const hits = await searchStoreProducts({
+  const hits = (await searchStoreProducts({
     query: params.searchQuery.slice(0, 120),
     country: params.country,
     maxResults: 5,
-  });
+  })).filter(({ title }) => !isUnrequestedBunkBed(title, params.allowBunkBed));
   const output = await generateObjectWithFallback({
     schema: productSchema,
     system: spacePrompts.product,
@@ -230,19 +249,21 @@ async function findProduct(params: {
     }),
   });
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
-  const clampedWidth = Math.min(output.widthCm, params.maxWidthCm);
-  const clampedDepth = Math.min(output.depthCm, params.maxDepthCm);
-  const withinBudget = output.price <= Math.round(params.budgetAmount * 1.25);
+  if (
+    isUnrequestedBunkBed(output.name, params.allowBunkBed) ||
+    output.widthCm > params.maxWidthCm || output.depthCm > params.maxDepthCm ||
+    output.price > params.budgetAmount || (output.hitIndex !== null && !hit)
+  ) return null;
 
   return {
     id: crypto.randomUUID(),
     category: params.category,
     name: output.name,
     isKept: false,
-    widthCm: clampedWidth,
-    depthCm: clampedDepth,
+    widthCm: output.widthCm,
+    depthCm: output.depthCm,
     dimensionsVerified: Boolean(hit && output.dimensionsVerified),
-    price: withinBudget ? output.price : Math.min(output.price, params.budgetAmount),
+    price: output.price,
     currency,
     storeName: hit?.storeName ?? "Referencia estimada",
     sourceUrl: hit?.url ?? null,
@@ -254,6 +275,7 @@ interface ProductContext {
   country: CountryCode;
   budgetAmount: number;
   instruction?: string;
+  allowBunkBed: boolean;
 }
 
 export async function runProductFinderAgent(params: ProductContext & {
@@ -267,10 +289,11 @@ export async function runProductFinderAgent(params: ProductContext & {
     system: spacePrompts.needs,
     prompt: JSON.stringify({ ...params, currency: COUNTRIES[params.country].currency }),
   });
-  const shares = output.items.reduce((sum, need) => sum + need.targetBudgetShare, 0);
+  const needs = output.items.filter((need) => !isUnrequestedBunkBed(`${need.category} ${need.searchQuery}`, params.allowBunkBed));
+  const shares = needs.reduce((sum, need) => sum + need.targetBudgetShare, 0);
   const roomShort = Math.min(params.widthCm, params.lengthCm);
   const roomLong = Math.max(params.widthCm, params.lengthCm);
-  const settled = await Promise.allSettled(output.items.map((need) => {
+  const settled = await Promise.allSettled(needs.map((need) => {
     const rotate = need.maxWidthCm < need.maxDepthCm;
     return findProduct({
       ...need,
@@ -279,6 +302,7 @@ export async function runProductFinderAgent(params: ProductContext & {
       style: params.style,
       country: params.country,
       instruction: params.instruction,
+      allowBunkBed: params.allowBunkBed,
       budgetAmount: Math.floor(params.budgetAmount * need.targetBudgetShare / shares),
     });
   }));
@@ -315,6 +339,15 @@ interface DesignContext {
   instruction?: string;
 }
 
+interface VisualContext extends DesignContext {
+  widthCm: number;
+  lengthCm: number;
+  heightCm: number | null;
+  openings: Opening[];
+  fixedObstacles: FixedObstacle[];
+  existingFeatures: string[];
+}
+
 function decodeDataUrlToBytes(photo: string): Uint8Array | string {
   const match = photo.match(/^data:[^;]+;base64,(.+)$/);
   if (!match?.[1]) return photo;
@@ -322,80 +355,132 @@ function decodeDataUrlToBytes(photo: string): Uint8Array | string {
 }
 
 const STYLE_VISUAL_DIRECTIVES: Record<string, string> = {
-  "nordico-calido": "Repaint all walls in warm matte alabaster off-white (#F5F2EC), furnish with light natural oak wood, crisp cream linen bedding and textiles, warm minimalist ambient daylight, clean warm wood or smooth light flooring.",
-  "japandi": "Repaint all walls in calm warm greige limewash, furnish with low-profile natural oak and ash pieces, neutral sand and charcoal linen textures, serene diffused architectural lighting.",
-  "setup-limpio": "Repaint all walls in crisp warm architectural off-white, organize a clean cable-free minimalist desk workstation, matte neutral and light oak finishes, soft indirect warm LED accent glow.",
-  "industrial-suave": "Refinish walls in soft warm stone plaster with clean off-white ceiling, combine warm walnut wood with slim matte black steel frames, tailored charcoal and cognac textiles, warm tungsten architectural light.",
+  "nordico-calido": "Warm matte alabaster off-white (#F5F2EC) wall finish and warm ambient daylight.",
+  "japandi": "Calm warm greige limewash wall finish and diffused architectural lighting.",
+  "setup-limpio": "Crisp warm off-white wall finish, discreet cable management and soft ambient light.",
+  "industrial-suave": "Soft warm stone plaster wall finish, clean off-white ceiling finish and warm architectural lighting.",
 };
 
-function buildVisualPrompt(params: DesignContext) {
+export function buildVisualPrompt(params: VisualContext) {
   const styleMeta = SPACE_STYLES.find((entry) => entry.id === params.style);
   const styleLabel = styleMeta?.label ?? params.style;
   const styleDirective = STYLE_VISUAL_DIRECTIVES[params.style] ?? `Use clean finishes matching ${styleMeta?.hint ?? params.style}.`;
-  const fitItems = params.items.filter((item) => item.fitStatus !== "conflict");
-  const keptNames = fitItems.filter((item) => item.isKept).map((item) => item.category).join(", ");
-  const newNames = fitItems
-    .filter((item) => !item.isKept)
-    .map((item) => `${item.name} (${item.widthCm}x${item.depthCm}cm)`)
-    .join(", ");
+  const furniture = params.items.filter((item) => item.fitStatus !== "conflict").map((item) => {
+    const rotated = item.rotationDeg === 90 || item.rotationDeg === 270;
+    const width = rotated ? item.depthCm : item.widthCm;
+    const depth = rotated ? item.widthCm : item.depthCm;
+    return `- ${item.name} (${item.category}, ${item.isKept ? "keep original piece" : "selected purchase"}), footprint ${width} cm west–east × ${depth} cm north–south. Top-left corner ${item.xCm} cm from west and ${item.yCm} cm from north. Near edges ${params.widthCm - item.xCm - width} cm from east and ${params.lengthCm - item.yCm - depth} cm from south.`;
+  });
+  const wallNames = { north: "far", south: "near", west: "left", east: "right" };
+  const openings = params.openings.map(({ kind, wall, offsetCm, widthCm }) => {
+    const corner = wall === "north" || wall === "south" ? "west end" : "north end";
+    return `- ${kind} on ${wall} (${wallNames[wall]}) wall, ${offsetCm} cm from its ${corner}, ${widthCm} cm wide.`;
+  });
+  const obstacles = params.fixedObstacles.map(({ label, xCm, yCm, widthCm, depthCm }) =>
+    `- ${label}, ${widthCm} × ${depthCm} cm footprint, ${xCm} cm from west and ${yCm} cm from north.`);
 
   return [
-    `Transform and completely remodel this interior room into "${styleLabel}" architectural style for "${params.goal}".`,
-    styleDirective,
+    spacePrompts.visual,
+    `Room plan: ${params.widthCm} cm wide × ${params.lengthCm} cm long${params.heightCm ? ` × ${params.heightCm} cm tall` : ""}. North is the far wall in the original photograph, west is the left wall, east is the right wall and south is the near wall. The origin is the northwest corner.`,
+    ...(openings.length ? ["Openings to preserve and keep accessible. The plan coordinates are for locating them; the visible photo edges determine their exact appearance and placement:", ...openings] : []),
+    ...(params.existingFeatures.length ? ["Fixed features visible in the reference:", ...params.existingFeatures] : []),
+    ...(obstacles.length ? ["Fixed floor projections:", ...obstacles] : []),
+    "Furniture manifest:",
+    ...(furniture.length ? furniture : ["No freestanding furniture to place."]),
+    `Apply ${styleLabel} only to architectural finishes and ambient light. ${styleDirective} Preserve every listed furniture material and color.`,
     "Remove all visual clutter, loose clothes, hanging coats, bags, towels, messy sheets, boxes, and exposed cables.",
-    keptNames ? `Keep neatly integrated into the remodeled room: ${keptNames}.` : "",
-    newNames ? `Upgrade and furnish proportionally with tidy: ${newNames}.` : "",
-    params.instruction ? `Specific adjustment requested: ${params.instruction}.` : "",
-    "Preserve only the existing room geometry, door position, window frames, wall corners, ceiling height, and exact camera perspective. Photorealistic architectural photography, no text or watermarks.",
+    params.instruction ? `Apply this adjustment only within the furniture manifest and locked geometry: ${params.instruction}.` : "",
+    "Keep visible architectural edges recognizable and all door access paths clear. Add a chair, lamp, shelf or other freestanding piece only if it is explicitly listed in the manifest.",
   ]
     .filter(Boolean)
-    .join(" ");
+    .join("\n");
 }
 
-export async function runVisualRedesignAgent(params: DesignContext & { primaryPhoto: string }): Promise<string | null> {
-  const { primaryPhoto, items, ...context } = params;
+const visualReviewSchema = z.object({
+  geometryMatches: z.boolean(),
+  furnitureMatches: z.boolean(),
+  correction: z.string().max(500),
+});
+
+async function reviewVisualDesign(original: string, edited: string, prompt: string, signal: AbortSignal) {
+  const { output } = await generateText({
+    model: getVisionModel(),
+    system: spacePrompts.visualReview,
+    output: Output.object({ schema: visualReviewSchema }),
+    experimental_download: providerImageUrlsOnly,
+    messages: [{ role: "user", content: [
+      { type: "text", text: prompt },
+      { type: "file", mediaType: "image", data: original },
+      { type: "file", mediaType: "image", data: edited },
+    ] }],
+    abortSignal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+    maxRetries: 0,
+  });
+  return output;
+}
+
+export async function runVisualRedesignAgent(params: VisualContext & { primaryPhoto: string; signal?: AbortSignal }): Promise<string | null> {
+  const { primaryPhoto } = params;
+  const promptText = buildVisualPrompt(params);
+  const deadline = AbortSignal.timeout(70_000);
+  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
   const gatewayModels = [getGatewayImageModel(), getGatewayImageFallbackModel()].filter((model) => model !== null);
   if (gatewayModels.length > 0) {
-    const promptText = buildVisualPrompt({ ...context, items });
     const imageBytes = decodeDataUrlToBytes(primaryPhoto);
+    let correction = "";
+    let bestGeometryCandidate: string | null = null;
     for (const model of gatewayModels) {
       try {
         const result = await generateImage({
           model,
           prompt: {
-            text: promptText,
+            text: correction ? `${promptText}\nAvoid these deviations from an earlier attempt: ${correction}` : promptText,
             images: [imageBytes],
           },
-          abortSignal: AbortSignal.timeout(55_000),
+          abortSignal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
           maxRetries: 0,
         });
         const image = result.images[0];
-        if (image) return `data:${image.mediaType};base64,${image.base64}`;
+        if (image) {
+          const edited = `data:${image.mediaType};base64,${image.base64}`;
+          const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal).catch(() => null);
+          if (!review) {
+            bestGeometryCandidate ??= edited;
+            continue;
+          }
+          if (review.geometryMatches && review.furnitureMatches) return edited;
+          if (review.geometryMatches && !/\bidentical\b/i.test(review.correction)) {
+            bestGeometryCandidate ??= edited;
+          }
+          correction = review.correction;
+        }
       } catch {
-        // Fall through to secondary image model before returning null
+        // Fall through to secondary image model before falling back to best geometry-valid candidate
       }
     }
-    return null;
+    return bestGeometryCandidate;
   }
 
   try {
     const result = await generateText({
       model: getImageEditModel(),
-      system: spacePrompts.visual,
       messages: [{
         role: "user",
         content: [
-          { type: "text", text: JSON.stringify({ ...context, items: items.filter((item) => item.fitStatus !== "conflict") }) },
+          { type: "text", text: promptText },
           { type: "file", mediaType: "image", data: primaryPhoto },
         ],
       }],
       providerOptions: { google: { responseModalities: ["IMAGE"] } },
       experimental_download: providerImageUrlsOnly,
-      abortSignal: AbortSignal.timeout(28_000),
+      abortSignal: AbortSignal.any([signal, AbortSignal.timeout(28_000)]),
       maxRetries: 0,
     });
     const file = result.files.find(({ mediaType }) => ["image/png", "image/jpeg", "image/webp"].includes(mediaType));
-    return file ? `data:${file.mediaType};base64,${file.base64}` : null;
+    if (!file) return null;
+    const edited = `data:${file.mediaType};base64,${file.base64}`;
+    const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal);
+    return review.geometryMatches && review.furnitureMatches ? edited : null;
   } catch {
     return null;
   }

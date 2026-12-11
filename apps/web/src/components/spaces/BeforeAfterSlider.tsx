@@ -21,7 +21,7 @@ export function BeforeAfterSlider({ beforeImage, afterImage }: BeforeAfterSlider
 
     return (
       <figure className="relative overflow-hidden rounded-xl bg-[var(--bg-subtle)]">
-        {image && <img src={image} alt={label} className="aspect-[4/3] w-full object-cover sm:aspect-[16/10]" />}
+        {image && <img src={image} alt={label} className="block max-h-[36rem] w-full object-contain" />}
         <figcaption className="p-3 text-sm text-[var(--ink-secondary)]">
           {image ? (afterImage ? "Propuesta" : "Original · Propuesta pendiente") : "Vista del espacio pendiente"}
         </figcaption>
@@ -32,7 +32,7 @@ export function BeforeAfterSlider({ beforeImage, afterImage }: BeforeAfterSlider
   return (
     <figure className="relative overflow-hidden rounded-xl bg-[var(--bg-subtle)]">
       <div
-        className="relative aspect-[4/3] cursor-ew-resize touch-pan-y select-none focus-within:ring-2 focus-within:ring-inset focus-within:ring-white sm:aspect-[16/10]"
+        className="relative cursor-ew-resize touch-pan-y select-none focus-within:ring-2 focus-within:ring-inset focus-within:ring-white"
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -42,12 +42,12 @@ export function BeforeAfterSlider({ beforeImage, afterImage }: BeforeAfterSlider
           if (event.currentTarget.hasPointerCapture(event.pointerId)) moveDivider(event);
         }}
       >
-        <img src={afterImage} alt="Propuesta" draggable={false} className="pointer-events-none absolute inset-0 size-full object-cover" />
+        <img src={afterImage} alt="Propuesta" draggable={false} className="pointer-events-none absolute inset-0 size-full object-contain" />
         <img
           src={beforeImage}
           alt="Original"
           draggable={false}
-          className="pointer-events-none absolute inset-0 size-full object-cover"
+          className="pointer-events-none relative block max-h-[36rem] w-full object-contain"
           style={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}
         />
         <span className="pointer-events-none absolute left-3 top-3 rounded bg-black/65 px-3 py-1.5 text-xs font-semibold text-white">Original</span>

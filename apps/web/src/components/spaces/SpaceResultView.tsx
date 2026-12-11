@@ -5,6 +5,7 @@ import {
   floorplanDataSchema,
   type CurrencyCode,
   type FloorplanData,
+  type FixedObstacle,
   type KeptItem,
   type Opening,
   type PhysicalCheck,
@@ -57,7 +58,14 @@ export interface SpaceIteration {
   totalCost: number;
   weekendPlanJson: WeekendStep[];
   physicalChecksJson: PhysicalCheck | null;
-  spatialAnalysisJson: { estimatedWidthCm: number; estimatedLengthCm: number } | null;
+  spatialAnalysisJson: {
+    estimatedWidthCm: number;
+    estimatedLengthCm: number;
+    effectiveOpenings?: Opening[];
+    openingsEstimated?: boolean;
+    dimensionsEstimated?: boolean;
+    fixedObstacles?: FixedObstacle[];
+  } | null;
 }
 
 type ResultProject = Pick<SpaceProject, "title" | "goal" | "currency" | "budgetAmount" | "widthCm" | "lengthCm" | "openingsJson"> & {
@@ -65,10 +73,14 @@ type ResultProject = Pick<SpaceProject, "title" | "goal" | "currency" | "budgetA
 };
 
 export function makeSpaceResult(project: ResultProject, iteration: SpaceIteration, items?: unknown[]): SpaceResult {
+  const spatial = iteration.spatialAnalysisJson;
   const floorplan = items && floorplanDataSchema.safeParse({
-    widthCm: iteration.spatialAnalysisJson?.estimatedWidthCm ?? project.widthCm,
-    lengthCm: iteration.spatialAnalysisJson?.estimatedLengthCm ?? project.lengthCm,
-    openings: project.openingsJson,
+    widthCm: spatial?.estimatedWidthCm ?? project.widthCm,
+    lengthCm: spatial?.estimatedLengthCm ?? project.lengthCm,
+    openings: spatial?.effectiveOpenings ?? project.openingsJson,
+    openingsEstimated: spatial?.openingsEstimated,
+    dimensionsEstimated: spatial?.dimensionsEstimated ?? (project.widthCm === null || project.lengthCm === null),
+    fixedObstacles: spatial?.fixedObstacles,
     items,
     physics: iteration.physicalChecksJson,
   });
@@ -78,7 +90,9 @@ export function makeSpaceResult(project: ResultProject, iteration: SpaceIteratio
     goal: project.goal,
     currency: project.currency === "MXN" ? "MXN" : "PEN",
     budgetAmount: project.budgetAmount,
-    totalCost: iteration.totalCost,
+    totalCost: floorplan && floorplan.success
+      ? floorplan.data.items.reduce((sum, item) => sum + (item.fitStatus === "conflict" ? 0 : item.price), 0)
+      : iteration.totalCost,
     beforeImage: project.originalImage,
     afterImage: iteration.afterImageData,
     floorplan: floorplan && floorplan.success ? floorplan.data : undefined,
@@ -117,7 +131,7 @@ export function SpaceResultView({ result, onCompact, busy }: SpaceResultViewProp
           </div>
           {floorplan && (
             <span className="font-metric rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-secondary)]">
-              {(floorplan.widthCm / 100).toFixed(2)} × {(floorplan.lengthCm / 100).toFixed(2)} m · {((floorplan.widthCm * floorplan.lengthCm) / 10000).toFixed(1)} m²
+              {floorplan.dimensionsEstimated ? "Medidas estimadas · " : ""}{(floorplan.widthCm / 100).toFixed(2)} × {(floorplan.lengthCm / 100).toFixed(2)} m
             </span>
           )}
         </div>
