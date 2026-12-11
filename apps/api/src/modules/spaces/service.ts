@@ -325,7 +325,7 @@ export async function executeSpacePipeline(params: {
   const compactTargets = candidates.filter((item) => !item.isKept && oversized.has(item.id));
   if (searchNeeded && !target && compactTargets.length) {
     const compact = await Promise.all(compactTargets.map(async (item) => {
-      const replacement = await findCompactReplacement({ ...productContext, target: item, budgetAmount: item.price });
+      const replacement = await findCompactReplacement({ ...productContext, target: item, budgetAmount: item.price }).catch(() => null);
       return [item.id, replacement] as const;
     }));
     const replacements = new Map(compact);

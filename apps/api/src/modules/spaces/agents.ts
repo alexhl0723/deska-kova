@@ -6,7 +6,7 @@ import {
 import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
 import {
-  getFastModel, getGatewayImageModel, getImageEditModel, getReasoningModel, getSystem1DecisionModel, getVisionModel,
+  getFastModel, getGatewayImageModel, getGoogleFastModel, getImageEditModel, getSystem1DecisionModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
 import { searchStoreProducts } from "../../ai/tools/tavilySearch";
@@ -18,6 +18,38 @@ const system1DecisionSchema = z.object({
   warning: z.string(),
   reason: z.string(),
 });
+
+async function generateObjectWithFallback<T>(params: {
+  schema: z.ZodType<T>;
+  system: string;
+  prompt: string;
+  primaryTimeoutMs?: number;
+  fallbackTimeoutMs?: number;
+}): Promise<T> {
+  const primary = getFastModel();
+  try {
+    const { output } = await generateText({
+      model: primary,
+      system: params.system,
+      output: Output.object({ schema: params.schema }),
+      prompt: params.prompt,
+      abortSignal: AbortSignal.timeout(params.primaryTimeoutMs ?? 15_000),
+      maxRetries: 0,
+    });
+    return output;
+  } catch (primaryError) {
+    if (!process.env.GROQ_API_KEY) throw primaryError;
+    const { output } = await generateText({
+      model: getGoogleFastModel(),
+      system: params.system,
+      output: Output.object({ schema: params.schema }),
+      prompt: params.prompt,
+      abortSignal: AbortSignal.timeout(params.fallbackTimeoutMs ?? 25_000),
+      maxRetries: 0,
+    });
+    return output;
+  }
+}
 
 export async function runSystem1Precheck(params: {
   isIteration: boolean;
@@ -129,7 +161,8 @@ export async function runSpatialVisionAgent(params: {
         ...photos.map((data) => ({ type: "file" as const, mediaType: "image", data })),
       ],
     }],
-    abortSignal: AbortSignal.timeout(25_000),
+    abortSignal: AbortSignal.timeout(45_000),
+    maxRetries: 0,
   });
   return {
     ...output,
@@ -185,15 +218,13 @@ async function findProduct(params: {
     country: params.country,
     maxResults: 5,
   });
-  const { output } = await generateText({
-    model: getFastModel(),
+  const output = await generateObjectWithFallback({
+    schema: productSchema,
     system: spacePrompts.product,
-    output: Output.object({ schema: productSchema }),
     prompt: JSON.stringify({
       ...params, currency,
       hits: hits.map(({ title, content }, index) => ({ index, title, content: content.slice(0, 800) })),
     }),
-    abortSignal: AbortSignal.timeout(20_000),
   });
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
   const clampedWidth = Math.min(output.widthCm, params.maxWidthCm);
@@ -228,17 +259,15 @@ export async function runProductFinderAgent(params: ProductContext & {
   lengthCm: number;
   keptItems: KeptItem[];
 }): Promise<FurnitureCandidate[]> {
-  const { output } = await generateText({
-    model: getReasoningModel(),
+  const output = await generateObjectWithFallback({
+    schema: needsSchema,
     system: spacePrompts.needs,
-    output: Output.object({ schema: needsSchema }),
     prompt: JSON.stringify({ ...params, currency: COUNTRIES[params.country].currency }),
-    abortSignal: AbortSignal.timeout(25_000),
   });
   const shares = output.items.reduce((sum, need) => sum + need.targetBudgetShare, 0);
   const roomShort = Math.min(params.widthCm, params.lengthCm);
   const roomLong = Math.max(params.widthCm, params.lengthCm);
-  const products = await Promise.all(output.items.map((need) => {
+  const settled = await Promise.allSettled(output.items.map((need) => {
     const rotate = need.maxWidthCm < need.maxDepthCm;
     return findProduct({
       ...need,
@@ -250,15 +279,24 @@ export async function runProductFinderAgent(params: ProductContext & {
       budgetAmount: Math.floor(params.budgetAmount * need.targetBudgetShare / shares),
     });
   }));
-  return [...keptFurniture(params.keptItems, params.country), ...products.filter((item) => item !== null)];
+  const products = settled
+    .filter((entry): entry is PromiseFulfilledResult<FurnitureCandidate | null> => entry.status === "fulfilled")
+    .map((entry) => entry.value)
+    .filter((item) => item !== null);
+  const kept = keptFurniture(params.keptItems, params.country);
+  if (products.length === 0 && kept.length === 0) {
+    const rejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
+    if (rejected) throw rejected.reason;
+  }
+  return [...kept, ...products];
 }
 
-export function findCompactReplacement(params: ProductContext & { target: FurnitureCandidate }) {
+export async function findCompactReplacement(params: ProductContext & { target: FurnitureCandidate }) {
   const { target, ...context } = params;
   const reduceWidth = target.widthCm >= target.depthCm;
   const compactLimit = (dimension: number) => Math.max(1, Math.floor(dimension * 0.85));
   if (target.widthCm === 1 && target.depthCm === 1) return null;
-  return findProduct({
+  return await findProduct({
     ...context,
     category: target.category,
     searchQuery: `${target.category} compacto ${context.style}`,
@@ -306,7 +344,7 @@ export async function runVisualRedesignAgent(params: DesignContext & { primaryPh
           text: promptText,
           images: [decodeDataUrlToBytes(primaryPhoto)],
         },
-        abortSignal: AbortSignal.timeout(30_000),
+        abortSignal: AbortSignal.timeout(55_000),
         maxRetries: 0,
       });
 
@@ -349,12 +387,10 @@ const weekendPlanSchema = z.object({
 });
 
 export async function runWeekendPlanAgent(params: DesignContext): Promise<WeekendStep[]> {
-  const { output } = await generateText({
-    model: getFastModel(),
+  const output = await generateObjectWithFallback({
+    schema: weekendPlanSchema,
     system: spacePrompts.weekend,
-    output: Output.object({ schema: weekendPlanSchema }),
     prompt: JSON.stringify(params),
-    abortSignal: AbortSignal.timeout(20_000),
   });
   return output.steps.map((step, index) => ({ ...step, order: index + 1 }));
 }

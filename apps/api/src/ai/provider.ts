@@ -9,11 +9,15 @@ function getGoogleModel(model: string) {
     : google(model);
 }
 
+export function getGoogleFastModel() {
+  return getGoogleModel(AI_MODELS.googleFast);
+}
+
 export function getFastModel() {
   if (process.env.GROQ_API_KEY) {
     return groq(AI_MODELS.groqFast);
   }
-  return getGoogleModel(AI_MODELS.googleFast);
+  return getGoogleFastModel();
 }
 
 export function getReasoningModel() {
