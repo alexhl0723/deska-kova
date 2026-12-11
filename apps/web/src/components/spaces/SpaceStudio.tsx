@@ -10,7 +10,7 @@ import {
   type Opening,
 } from "@deskathon/shared";
 import { useEffect, useRef, useState } from "react";
-import { createAuthedApi } from "@/lib/api";
+import { getAuthedApi } from "@/lib/api";
 import { AgentStepper } from "./AgentStepper";
 import { ExactMeasuresDrawer } from "./ExactMeasuresDrawer";
 import { IterationDock } from "./IterationDock";
@@ -21,12 +21,16 @@ import {
   type SpaceResult,
 } from "./SpaceResultView";
 
-type SpacesClient = ReturnType<typeof createAuthedApi>["spaces"];
+type SpacesClient = Awaited<ReturnType<typeof getAuthedApi>>["spaces"];
 type SpaceDetail = NonNullable<Awaited<ReturnType<ReturnType<SpacesClient>["get"]>>["data"]>;
 type SpaceProject = SpaceDetail["project"];
 type ProjectSummary = Pick<SpaceProject, "id" | "title">;
 
-function unwrap<T>({ data, error }: { data: T | null; error: unknown }, message: string): NonNullable<T> {
+function unwrap<T>({ data, error, status }: { data: T | null; error: unknown; status: number }, message: string): NonNullable<T> {
+  if (status === 401) throw new Error("Tu sesión expiró. Vuelve a iniciar sesión.");
+  if (status === 413) throw new Error("Las fotos superan el tamaño permitido.");
+  if (status === 502 || status === 503) throw new Error(`${message} Comprueba tu conexión e inténtalo de nuevo.`);
+  if (status === 504) throw new Error(`${message} El servidor tardó demasiado en responder.`);
   if (error || data == null) throw new Error(message);
   return data;
 }
@@ -35,11 +39,8 @@ function isEventStream(data: unknown): data is AsyncIterable<{ data: unknown }> 
   return data !== null && typeof data === "object" && Symbol.asyncIterator in data;
 }
 
-async function authenticatedClient(getToken: () => Promise<string | null>) {
-  const token = await getToken();
-  if (!token) throw new Error("Tu sesión expiró. Vuelve a iniciar sesión.");
-  return createAuthedApi(token).spaces;
-}
+const REQUEST_TIMEOUT_MS = 35_000;
+const STREAM_TIMEOUT_MS = 165_000;
 
 const secondaryButton = "rounded-md border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-semibold enabled:hover:border-[var(--accent-primary)] disabled:opacity-50";
 
@@ -61,26 +62,45 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
   const [busy, setBusy] = useState(false);
   const [events, setEvents] = useState<AgentProgressEvent[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const locked = useRef(false);
+  const operation = useRef<AbortController | null>(null);
+  const progress = useRef<HTMLDivElement>(null);
+
+  useEffect(() => () => operation.current?.abort(), []);
 
   useEffect(() => {
-    let active = true;
+    if (busy || errorMessage) {
+      progress.current?.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+    }
+  }, [busy, errorMessage]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     async function loadHistory() {
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       try {
-        const client = await authenticatedClient(getToken);
-        const data = unwrap(await client.get(), "No se pudieron cargar tus proyectos.").map(({ id, title }) => ({ id, title }));
-        if (active) {
+        const { spaces } = await getAuthedApi(getToken, AbortSignal.any([controller.signal, timeout]));
+        const data = unwrap(await spaces.get({ query: { summary: "true" } }), "No se pudieron cargar tus proyectos.");
+        if (!controller.signal.aborted) {
           setProjects((current) => [...current, ...data.filter((project) => !current.some(({ id }) => id === project.id))]);
+          setHistoryError(null);
           setHistoryStatus("ready");
         }
-      } catch {
-        if (active) setHistoryStatus("error");
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setHistoryError(timeout.aborted ? "El historial tardó demasiado en responder." :
+            error instanceof Error ? error.message : "No se pudieron cargar tus proyectos.");
+          setHistoryStatus("error");
+        }
       }
     }
 
     void loadHistory();
-    return () => { active = false; };
+    return () => controller.abort();
   }, [getToken, historyAttempt]);
 
   function rememberProject({ id, title }: ProjectSummary) {
@@ -104,78 +124,98 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
     return unwrap(await client({ id: projectId }).get(), "No se pudo abrir el proyecto.");
   }
 
-  async function runPipeline(client: SpacesClient, projectId: string, input?: IterateSpaceInput) {
-    const endpoint = client({ id: projectId });
-    // Eden decodes text/event-stream into an async iterator of SSE envelopes.
-    const stream = unwrap(await (input ? endpoint.iterate.post(input) : endpoint.run.post()), "No se pudo iniciar el rediseño.");
-    if (!isEventStream(stream)) throw new Error("El servidor no devolvió el progreso del rediseño.");
-
+  async function runPipeline(signal: AbortSignal, projectId: string, input?: IterateSpaceInput) {
+    const streamController = new AbortController();
+    const timeout = AbortSignal.timeout(STREAM_TIMEOUT_MS);
     let completed = false;
-    for await (const envelope of stream) {
-      const parsed = agentProgressEventSchema.safeParse(envelope.data);
-      if (!parsed.success) continue;
-      const event = parsed.data;
-      setEvents((current) => [...current, event]);
-      if (event.step === "error" || event.status === "error") throw new Error(event.summary);
-      if (event.step === "complete" && event.status === "done") completed = true;
+    try {
+      const { spaces } = await getAuthedApi(getToken, AbortSignal.any([signal, timeout, streamController.signal]));
+      const endpoint = spaces({ id: projectId });
+      const options = { headers: { accept: "text/event-stream" } };
+      const response = input ? await endpoint.iterate.post(input, options) : await endpoint.run.post(undefined, options);
+      const stream = unwrap(response, "No se pudo iniciar el rediseño.");
+      if (!response.response?.headers.get("content-type")?.startsWith("text/event-stream") || !isEventStream(stream)) {
+        throw new Error("El servidor no devolvió el progreso del rediseño.");
+      }
+      for await (const envelope of stream) {
+        const parsed = agentProgressEventSchema.safeParse(envelope.data);
+        if (!parsed.success) continue;
+        const event = parsed.data;
+        setEvents((current) => [...current, event]);
+        if (event.step === "error" || event.status === "error") throw new Error(event.summary);
+        if (event.step === "complete" && event.status === "done") completed = true;
+      }
+    } catch (error) {
+      if (timeout.aborted) throw new Error("El rediseño tardó demasiado en responder.");
+      throw error;
+    } finally {
+      if (!completed) streamController.abort();
     }
 
-    const next = await loadDetail(await authenticatedClient(getToken), projectId);
+    const next = await loadDetail((await requestClient(signal)).spaces, projectId);
     showDetail(next);
     rememberProject(next.project);
     if (!completed) throw new Error("Se interrumpió la transmisión de progreso.");
   }
 
-  async function perform(action: (client: SpacesClient) => Promise<void>) {
-    if (locked.current) return;
-    locked.current = true;
+  function requestClient(signal: AbortSignal) {
+    return getAuthedApi(getToken, AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
+  }
+
+  async function perform(action: (signal: AbortSignal) => Promise<void>) {
+    if (operation.current) return;
+    const controller = new AbortController();
+    operation.current = controller;
     setBusy(true);
     setErrorMessage(null);
     setEvents([]);
-    window.scrollTo({ top: 0, behavior: "smooth" });
     try {
-      await action(await authenticatedClient(getToken));
+      await action(controller.signal);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "No se pudo completar la operación.");
+      if (!controller.signal.aborted) {
+        setErrorMessage(error instanceof Error && error.name !== "AbortError" ? error.message : "No se pudo completar la operación.");
+      }
     } finally {
-      locked.current = false;
-      setBusy(false);
+      operation.current = null;
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   function startProject(input: CreateSpaceProjectInput) {
-    return perform(async (client) => {
-      const created = unwrap(await client.post(input), "No se pudo guardar el proyecto.");
+    return perform(async (signal) => {
+      const { spaces } = await requestClient(signal);
+      const created = unwrap(await spaces.post(input), "No se pudo guardar el proyecto.");
       if (typeof created !== "object" || !("id" in created) || typeof created.id !== "string") {
         throw new Error("El servidor no devolvió el identificador del proyecto.");
       }
       rememberProject({ id: created.id, title: input.title });
-      showDetail(await loadDetail(client, created.id));
-      await runPipeline(client, created.id);
+      showDetail(await loadDetail((await requestClient(signal)).spaces, created.id));
+      await runPipeline(signal, created.id);
     });
   }
 
   function openProject(projectId: string) {
-    return perform(async (client) => showDetail(await loadDetail(client, projectId)));
+    return perform(async (signal) => showDetail(await loadDetail((await requestClient(signal)).spaces, projectId)));
   }
 
   function iterate(input: IterateSpaceInput) {
     if (!detail || selectedVersion !== detail.latestIteration?.version) return;
     const projectId = detail.project.id;
-    return perform((client) => runPipeline(client, projectId, input));
+    return perform((signal) => runPipeline(signal, projectId, input));
   }
 
   function applyExactMeasures(values: { heightCm: number | null; openings: Opening[]; keptItems: KeptItem[] }) {
     if (!detail) return;
     const { project } = detail;
     setDrawerOpen(false);
-    void perform(async (client) => {
+    void perform(async (signal) => {
+      const { spaces } = await requestClient(signal);
       if (values.heightCm !== project.heightCm) {
-        const updated = unwrap(await client({ id: project.id }).patch({ heightCm: values.heightCm }), "No se pudo guardar la altura.");
+        const updated = unwrap(await spaces({ id: project.id }).patch({ heightCm: values.heightCm }), "No se pudo guardar la altura.");
         setDetail({ ...detail, project: updated });
         rememberProject(updated);
       }
-      await runPipeline(client, project.id, {
+      await runPipeline(signal, project.id, {
         instruction: "Actualiza la distribución para conservar los muebles y dejar libres las aberturas.",
         openings: values.openings,
         keptItems: values.keptItems,
@@ -210,7 +250,10 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
             </select>
           </label>
           {historyStatus === "error" && (
-            <button type="button" onClick={() => { setHistoryStatus("loading"); setHistoryAttempt((attempt) => attempt + 1); }} className={secondaryButton}>Recargar historial</button>
+            <>
+              <p role="alert" className="text-sm text-[var(--check-conflict)]">{historyError}</p>
+              <button type="button" onClick={() => { setHistoryStatus("loading"); setHistoryAttempt((attempt) => attempt + 1); }} className={secondaryButton}>Recargar historial</button>
+            </>
           )}
         </div>
         {detail && (
@@ -223,10 +266,13 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
         )}
       </div>
 
-      {(events.length > 0 || errorMessage) && (
-        <div className="no-print mb-6"><AgentStepper events={events} errorMessage={errorMessage} /></div>
+      {(busy || events.length > 0 || errorMessage) && (
+        <div ref={progress} className="no-print mb-6 scroll-mt-4">
+          {events.length > 0 || errorMessage
+            ? <AgentStepper events={events} errorMessage={errorMessage} />
+            : <p role="status" className="text-sm">Cargando espacio…</p>}
+        </div>
       )}
-      {busy && !events.length && !errorMessage && <p role="status" className="no-print mb-5 text-sm">Cargando espacio…</p>}
 
       {!detail && (
         <div className="mx-auto max-w-3xl">
@@ -238,7 +284,7 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
         <section className="space-y-3">
           <h1 className="text-3xl font-bold tracking-tight">{detail.project.title}</h1>
           {!busy && (
-            <button type="button" className={secondaryButton} onClick={() => void perform((client) => runPipeline(client, detail.project.id))}>
+            <button type="button" className={secondaryButton} onClick={() => void perform((signal) => runPipeline(signal, detail.project.id))}>
               Generar propuesta
             </button>
           )}

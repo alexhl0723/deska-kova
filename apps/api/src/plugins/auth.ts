@@ -1,4 +1,5 @@
 import { verifyToken } from "@clerk/backend";
+import { TokenVerificationError } from "@clerk/backend/errors";
 import { getDb, users } from "@deskathon/db";
 import { Elysia } from "elysia";
 
@@ -23,7 +24,13 @@ export const authPlugin = new Elysia({ name: "auth-plugin" }).derive(
       throw new Error("CLERK_SECRET_KEY is not configured");
     }
 
-    const verified = await verifyToken(token, { secretKey });
+    const verified = await verifyToken(token, { secretKey }).catch((error: unknown) => {
+      if (error instanceof TokenVerificationError && error.reason.startsWith("token-")) {
+        set.status = 401;
+        throw new Error("Invalid session token");
+      }
+      throw error;
+    });
     const userId = verified.sub;
 
     if (!userId) {

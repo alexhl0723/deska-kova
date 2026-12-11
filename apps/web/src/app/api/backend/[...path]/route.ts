@@ -3,6 +3,8 @@ import type { NextRequest } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const UPSTREAM_HEADER_TIMEOUT_MS = 30_000;
+
 function resolveUpstreamBase() {
   const raw = process.env.API_INTERNAL_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:3001";
   return raw.replace("://localhost:", "://127.0.0.1:").replace(/\/$/, "");
@@ -21,15 +23,29 @@ async function forward(req: NextRequest, context: { params: Promise<{ path: stri
   if (contentType) headers.set("content-type", contentType);
   if (accept) headers.set("accept", accept);
 
-  const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  const body = hasBody ? await req.arrayBuffer() : undefined;
-
-  const upstream = await fetch(target, {
-    method: req.method,
-    headers,
-    body,
-    cache: "no-store",
-  });
+  const deadline = new AbortController();
+  const timeout = setTimeout(() => deadline.abort(), UPSTREAM_HEADER_TIMEOUT_MS);
+  let upstream: Response;
+  try {
+    const options: RequestInit & { duplex?: "half" } = {
+      method: req.method,
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.any([req.signal, deadline.signal]),
+    };
+    if (req.body && req.method !== "GET" && req.method !== "HEAD") {
+      options.body = req.body;
+      options.duplex = "half";
+    }
+    upstream = await fetch(target, options);
+  } catch {
+    return Response.json(
+      { error: deadline.signal.aborted ? "La API tardó demasiado en responder." : "No se pudo conectar con la API." },
+      { status: deadline.signal.aborted ? 504 : 502 },
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const outHeaders = new Headers();
   const upstreamType = upstream.headers.get("content-type");

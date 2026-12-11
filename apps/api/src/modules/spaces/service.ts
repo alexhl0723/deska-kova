@@ -82,8 +82,9 @@ export async function createSpaceProject(userId: string, input: CreateSpaceProje
   return created;
 }
 
-export function listUserSpaces(userId: string) {
-  return getDb().select().from(spaceProjects)
+export function listUserSpaces(userId: string, summary?: boolean) {
+  const columns = summary ? { id: spaceProjects.id, title: spaceProjects.title } : getTableColumns(spaceProjects);
+  return getDb().select(columns).from(spaceProjects)
     .where(eq(spaceProjects.userId, userId))
     .orderBy(desc(spaceProjects.updatedAt));
 }
@@ -143,6 +144,7 @@ export async function executeSpacePipeline(params: {
   projectId: string;
   iterationInput?: IterateSpaceInput;
   emit: (event: AgentProgressEvent) => void;
+  signal?: AbortSignal;
 }) {
   const { emit, iterationInput: patch } = params;
   const detail = await readSpaceDetail(params.userId, params.projectId);
@@ -368,6 +370,7 @@ export async function executeSpacePipeline(params: {
   ]);
   afterImageData = renderedImage;
 
+  params.signal?.throwIfAborted();
   const db = getDb();
   const version = (previous?.version ?? 0) + 1;
   const iterationId = crypto.randomUUID();

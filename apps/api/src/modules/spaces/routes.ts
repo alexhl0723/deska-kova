@@ -18,19 +18,27 @@ const updateSpaceSchema = createSpaceProjectSchema.omit({
   keptItems: keptItems.removeDefault().optional(),
 }).refine((patch) => Object.keys(patch).length > 0, "Envía al menos un campo para actualizar.");
 
-function pipelineResponse(params: Omit<Parameters<typeof executeSpacePipeline>[0], "emit">) {
+function pipelineResponse(params: Omit<Parameters<typeof executeSpacePipeline>[0], "emit" | "signal">) {
   const encoder = new TextEncoder();
-  let cancelled = false;
+  const operation = new AbortController();
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (message: string) => {
-        if (!cancelled) controller.enqueue(encoder.encode(message));
+        if (!operation.signal.aborted) controller.enqueue(encoder.encode(message));
       };
       const emit = (event: AgentProgressEvent) => send(`data: ${JSON.stringify(event)}\n\n`);
       send(": conectado\n\n");
       heartbeat = setInterval(() => send(": ping\n\n"), 10_000);
-      void executeSpacePipeline({ ...params, emit }).catch((error: unknown) => {
+      timeout = setTimeout(() => {
+        emit({ step: "error", status: "error", summary: "El rediseño tardó demasiado en completarse." });
+        operation.abort();
+        clearInterval(heartbeat);
+        controller.close();
+      }, 150_000);
+      void executeSpacePipeline({ ...params, emit, signal: operation.signal }).catch((error: unknown) => {
+        if (operation.signal.aborted) return;
         if (!(error instanceof SpacePipelineError)) {
           // Provider and database errors can include photos, credentials, or query parameters.
           console.error("Space pipeline failed", error instanceof Error ? error.name : "UnknownError");
@@ -42,12 +50,14 @@ function pipelineResponse(params: Omit<Parameters<typeof executeSpacePipeline>[0
         });
       }).finally(() => {
         clearInterval(heartbeat);
-        if (!cancelled) controller.close();
+        clearTimeout(timeout);
+        if (!operation.signal.aborted) controller.close();
       });
     },
     cancel() {
-      cancelled = true;
+      operation.abort();
       clearInterval(heartbeat);
+      clearTimeout(timeout);
     },
   });
   return new Response(stream, {
@@ -61,7 +71,9 @@ function pipelineResponse(params: Omit<Parameters<typeof executeSpacePipeline>[0
 
 const privateSpacesRoutes = new Elysia({ name: "private-spaces-routes" })
   .use(authPlugin)
-  .get("/", ({ userId }) => listUserSpaces(userId))
+  .get("/", ({ userId, query }) => listUserSpaces(userId, query.summary === "true"), {
+    query: t.Object({ summary: t.Optional(t.Literal("true")) }),
+  })
   .post("/", ({ userId, body }) => createSpaceProject(userId, body), { body: createSpaceProjectSchema })
   .get("/:id", async ({ userId, params, status }) =>
     (await getUserSpaceDetail(userId, params.id)) ?? status(404, { error: "Proyecto no encontrado" }),
@@ -75,11 +87,16 @@ const privateSpacesRoutes = new Elysia({ name: "private-spaces-routes" })
     (await deleteSpaceProject(userId, params.id)) ?? status(404, { error: "Proyecto no encontrado" }),
     { params: projectParams },
   )
-  .post("/:id/run", ({ userId, params }) => pipelineResponse({ userId, projectId: params.id }),
+  .post("/:id/run", ({ userId, params, request, server }) => {
+    server?.timeout(request, 0);
+    return pipelineResponse({ userId, projectId: params.id });
+  },
     { params: projectParams },
   )
-  .post("/:id/iterate", ({ userId, params, body }) =>
-    pipelineResponse({ userId, projectId: params.id, iterationInput: body }),
+  .post("/:id/iterate", ({ userId, params, body, request, server }) => {
+    server?.timeout(request, 0);
+    return pipelineResponse({ userId, projectId: params.id, iterationInput: body });
+  },
     { params: projectParams, body: iterateSpaceSchema },
   );
 
