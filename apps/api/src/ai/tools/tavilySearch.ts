@@ -11,6 +11,15 @@ export interface TavilyProductHit extends z.infer<typeof resultSchema> {
   storeName: string;
 }
 
+const CATEGORY_PATH_RE = /\/(lista|shop|lsc|categoria|categories|departamento|search|buscar)\//i;
+const PRODUCT_PATH_RE = /\/(product|producto|p|dp|articulo|item)\/|[-/](MPE|MLM)-?\d+/i;
+
+function scoreProductUrl(url: URL) {
+  if (PRODUCT_PATH_RE.test(url.pathname)) return 2;
+  if (CATEGORY_PATH_RE.test(url.pathname)) return 0;
+  return 1;
+}
+
 export async function searchStoreProducts(params: {
   query: string;
   country: CountryCode;
@@ -21,15 +30,16 @@ export async function searchStoreProducts(params: {
 
   const stores = COUNTRIES[params.country].storeDomains.map((store) => new URL(`https://${store}`));
   const market = params.country === "PE" ? "Perú soles" : "México MXN";
+  const maxResults = params.maxResults ?? 6;
   try {
     const response = await fetch("https://api.tavily.com/search", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        query: `${params.query} precio ${market}`,
+        query: `${params.query} comprar precio ${market}`,
         include_domains: stores.map((store) => store.hostname),
         search_depth: "basic",
-        max_results: params.maxResults ?? 4,
+        max_results: Math.min(10, maxResults + 2),
       }),
       signal: AbortSignal.timeout(8_000),
     });
@@ -37,7 +47,7 @@ export async function searchStoreProducts(params: {
 
     const data = z.object({ results: z.array(z.unknown()) }).safeParse(await response.json());
     if (!data.success) return [];
-    return data.data.results.flatMap((raw) => {
+    const hits = data.data.results.flatMap((raw) => {
       const hit = resultSchema.safeParse(raw);
       if (!hit.success) return [];
       const url = new URL(hit.data.url);
@@ -46,8 +56,12 @@ export async function searchStoreProducts(params: {
         (url.hostname === hostname || url.hostname.endsWith(`.${hostname}`)) &&
         (pathname === "/" || url.pathname.startsWith(`${pathname}/`)),
       );
-      return store ? [{ ...hit.data, storeName: url.hostname.replace(/^www\./, "") }] : [];
+      return store ? [{ ...hit.data, storeName: url.hostname.replace(/^www\./, ""), _score: scoreProductUrl(url) }] : [];
     });
+    return hits
+      .sort((a, b) => b._score - a._score)
+      .slice(0, maxResults)
+      .map(({ _score, ...hit }) => hit);
   } catch {
     return [];
   }

@@ -12,7 +12,8 @@ export const AI_MODELS = {
   googleVision: googleVisionModel,
   googleFast: googleVisionModel,
   googleImageEdit: "gemini-2.5-flash-image",
-  gatewayImageEdit: "bfl/flux-kontext-pro",
+  gatewayImageEdit: "bfl/flux-2-pro",
+  gatewayImageFallback: "bfl/flux-kontext-max",
 } as const;
 
 export const SPACE_STYLES = [

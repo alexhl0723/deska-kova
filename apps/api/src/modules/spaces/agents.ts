@@ -1,12 +1,13 @@
 import type { SpatialAnalysisData, WeekendStep } from "@deskathon/db";
 import {
-  COUNTRIES, PHYSICS_RULES, iterationRouteSchema,
+  COUNTRIES, PHYSICS_RULES, SPACE_STYLES, iterationRouteSchema,
   type CountryCode, type KeptItem, type PlacedFurniture,
 } from "@deskathon/shared";
 import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
 import {
-  getFastModel, getGatewayImageModel, getGoogleFastModel, getImageEditModel, getSystem1DecisionModel, getVisionModel,
+  getFastModel, getGatewayImageFallbackModel, getGatewayImageModel, getGoogleFastModel, getGroqFastModel,
+  getImageEditModel, getSystem1DecisionModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
 import { searchStoreProducts } from "../../ai/tools/tavilySearch";
@@ -26,25 +27,27 @@ async function generateObjectWithFallback<T>(params: {
   primaryTimeoutMs?: number;
   fallbackTimeoutMs?: number;
 }): Promise<T> {
+  const useGatewayPrimary = Boolean(process.env.AI_GATEWAY_API_KEY);
   const primary = getFastModel();
+  const fallback = useGatewayPrimary ? getGroqFastModel() : getGoogleFastModel();
   try {
     const { output } = await generateText({
       model: primary,
       system: params.system,
       output: Output.object({ schema: params.schema }),
       prompt: params.prompt,
-      abortSignal: AbortSignal.timeout(params.primaryTimeoutMs ?? 15_000),
+      abortSignal: AbortSignal.timeout(params.primaryTimeoutMs ?? 25_000),
       maxRetries: 0,
     });
     return output;
   } catch (primaryError) {
-    if (!process.env.GROQ_API_KEY) throw primaryError;
+    if (!fallback || (!useGatewayPrimary && !process.env.AI_GATEWAY_API_KEY)) throw primaryError;
     const { output } = await generateText({
-      model: getGoogleFastModel(),
+      model: fallback,
       system: params.system,
       output: Output.object({ schema: params.schema }),
       prompt: params.prompt,
-      abortSignal: AbortSignal.timeout(params.fallbackTimeoutMs ?? 25_000),
+      abortSignal: AbortSignal.timeout(params.fallbackTimeoutMs ?? 20_000),
       maxRetries: 0,
     });
     return output;
@@ -318,41 +321,61 @@ function decodeDataUrlToBytes(photo: string): Uint8Array | string {
   return Uint8Array.from(Buffer.from(match[1], "base64"));
 }
 
-export async function runVisualRedesignAgent(params: DesignContext & { primaryPhoto: string }): Promise<string | null> {
-  const { primaryPhoto, items, ...context } = params;
-  const activeItems = items
-    .filter((item) => item.fitStatus !== "conflict")
+const STYLE_VISUAL_DIRECTIVES: Record<string, string> = {
+  "nordico-calido": "Repaint all walls in warm matte alabaster off-white (#F5F2EC), furnish with light natural oak wood, crisp cream linen bedding and textiles, warm minimalist ambient daylight, clean warm wood or smooth light flooring.",
+  "japandi": "Repaint all walls in calm warm greige limewash, furnish with low-profile natural oak and ash pieces, neutral sand and charcoal linen textures, serene diffused architectural lighting.",
+  "setup-limpio": "Repaint all walls in crisp warm architectural off-white, organize a clean cable-free minimalist desk workstation, matte neutral and light oak finishes, soft indirect warm LED accent glow.",
+  "industrial-suave": "Refinish walls in soft warm stone plaster with clean off-white ceiling, combine warm walnut wood with slim matte black steel frames, tailored charcoal and cognac textiles, warm tungsten architectural light.",
+};
+
+function buildVisualPrompt(params: DesignContext) {
+  const styleMeta = SPACE_STYLES.find((entry) => entry.id === params.style);
+  const styleLabel = styleMeta?.label ?? params.style;
+  const styleDirective = STYLE_VISUAL_DIRECTIVES[params.style] ?? `Use clean finishes matching ${styleMeta?.hint ?? params.style}.`;
+  const fitItems = params.items.filter((item) => item.fitStatus !== "conflict");
+  const keptNames = fitItems.filter((item) => item.isKept).map((item) => item.category).join(", ");
+  const newNames = fitItems
+    .filter((item) => !item.isKept)
     .map((item) => `${item.name} (${item.widthCm}x${item.depthCm}cm)`)
     .join(", ");
 
-  const gatewayImageModel = getGatewayImageModel();
-  if (gatewayImageModel) {
-    try {
-      const promptText = [
-        "Keep the exact room walls, ceiling, window position, door frame, floor perspective and camera angle from the input image.",
-        `Redesign into style "${context.style}" for goal "${context.goal}".`,
-        activeItems ? `Include naturally arranged furniture: ${activeItems}.` : "",
-        context.instruction ? `Adjustment: ${context.instruction}.` : "",
-        "Photorealistic architectural daylight, clean tidy space, no text or watermarks.",
-      ]
-        .filter(Boolean)
-        .join(" ");
+  return [
+    `Transform and completely remodel this interior room into "${styleLabel}" architectural style for "${params.goal}".`,
+    styleDirective,
+    "Remove all visual clutter, loose clothes, hanging coats, bags, towels, messy sheets, boxes, and exposed cables.",
+    keptNames ? `Keep neatly integrated into the remodeled room: ${keptNames}.` : "",
+    newNames ? `Upgrade and furnish proportionally with tidy: ${newNames}.` : "",
+    params.instruction ? `Specific adjustment requested: ${params.instruction}.` : "",
+    "Preserve only the existing room geometry, door position, window frames, wall corners, ceiling height, and exact camera perspective. Photorealistic architectural photography, no text or watermarks.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
-      const result = await generateImage({
-        model: gatewayImageModel,
-        prompt: {
-          text: promptText,
-          images: [decodeDataUrlToBytes(primaryPhoto)],
-        },
-        abortSignal: AbortSignal.timeout(55_000),
-        maxRetries: 0,
-      });
-
-      const image = result.images[0];
-      return image ? `data:${image.mediaType};base64,${image.base64}` : null;
-    } catch {
-      return null;
+export async function runVisualRedesignAgent(params: DesignContext & { primaryPhoto: string }): Promise<string | null> {
+  const { primaryPhoto, items, ...context } = params;
+  const gatewayModels = [getGatewayImageModel(), getGatewayImageFallbackModel()].filter((model) => model !== null);
+  if (gatewayModels.length > 0) {
+    const promptText = buildVisualPrompt({ ...context, items });
+    const imageBytes = decodeDataUrlToBytes(primaryPhoto);
+    for (const model of gatewayModels) {
+      try {
+        const result = await generateImage({
+          model,
+          prompt: {
+            text: promptText,
+            images: [imageBytes],
+          },
+          abortSignal: AbortSignal.timeout(55_000),
+          maxRetries: 0,
+        });
+        const image = result.images[0];
+        if (image) return `data:${image.mediaType};base64,${image.base64}`;
+      } catch {
+        // Fall through to secondary image model before returning null
+      }
     }
+    return null;
   }
 
   try {
