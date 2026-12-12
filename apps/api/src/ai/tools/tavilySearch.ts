@@ -11,13 +11,20 @@ export interface TavilyProductHit extends z.infer<typeof resultSchema> {
   storeName: string;
 }
 
-const CATEGORY_PATH_RE = /\/(lista|shop|lsc|categoria|categories|departamento|search|buscar)\//i;
-const PRODUCT_PATH_RE = /\/(product|producto|p|dp|articulo|item)\/|[-/](MPE|MLM)-?\d+/i;
+const CATEGORY_PATH_RE = /\/(?:[bcs](?=\/|$)|(?:cat\d*|category|categories|categoria|categorias|lista|listado|departamento|collection|collections|shop|search|buscar|lsc|marca)\b)/i;
+const PRODUCT_PATH_RE = /\/(product|producto|p|pdp|dp|articulo|item)\/[^/]+|[-/](MPE|MLM|SKU)-?\d+|\/-\/A-\d+|\/\d{5,}(?:\/|$)/i;
 
-function scoreProductUrl(url: URL) {
-  if (PRODUCT_PATH_RE.test(url.pathname)) return 2;
+export function scoreProductUrl(url: URL) {
+  if (url.protocol !== "https:" || url.username || url.password) return 0;
+  if (url.searchParams.has("Ntt") || url.searchParams.has("q") || url.searchParams.has("s")) return 0;
   if (CATEGORY_PATH_RE.test(url.pathname)) return 0;
+  if (PRODUCT_PATH_RE.test(url.pathname)) return 2;
   return 1;
+}
+
+export function isDirectProductUrl(url: string): boolean {
+  const parsed = URL.parse(url);
+  return parsed !== null && scoreProductUrl(parsed) === 2;
 }
 
 export async function searchStoreProducts(params: {
@@ -39,7 +46,7 @@ export async function searchStoreProducts(params: {
         query: `${params.query} comprar precio ${market}`,
         include_domains: stores.map((store) => store.hostname),
         search_depth: "basic",
-        max_results: Math.min(10, maxResults + 2),
+        max_results: Math.min(10, Math.max(8, maxResults + 4)),
       }),
       signal: AbortSignal.timeout(8_000),
     });
@@ -59,6 +66,7 @@ export async function searchStoreProducts(params: {
       return store ? [{ ...hit.data, storeName: url.hostname.replace(/^www\./, ""), _score: scoreProductUrl(url) }] : [];
     });
     return hits
+      .filter((hit) => hit._score > 0)
       .sort((a, b) => b._score - a._score)
       .slice(0, maxResults)
       .map(({ _score, ...hit }) => hit);

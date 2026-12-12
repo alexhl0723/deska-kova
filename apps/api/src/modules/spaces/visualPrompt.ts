@@ -1,4 +1,4 @@
-import { SPACE_STYLES, type NormalizedBox, type PlacedFurniture, type SpatialView } from "@deskathon/shared";
+import { describeSpaceStyle, type NormalizedBox, type PlacedFurniture, type SpatialView } from "@deskathon/shared";
 import { LOCK_RULES, STYLE_FINISHES, type StyleFinishes } from "../../ai/prompts/spaces";
 import { VIEW_FRAMES, describeViewFurniture, matchesKeptItem, type ViewPlacement } from "./views";
 
@@ -15,17 +15,18 @@ export interface ViewPromptInput {
   keptItems?: Array<Pick<PlacedFurniture, "name" | "category">>; // muebles que el usuario conserva
 }
 
-export function finishesFor(style: string): StyleFinishes {
-  const known = STYLE_FINISHES[style];
-  if (known) return known;
-  const hint = SPACE_STYLES.find((entry) => entry.id === style)?.hint ?? style;
-  return {
-    walls: `clean light paint matching ${hint}`,
-    floor: "clean light wood planks",
-    textiles: "solid neutral linen, no patterns",
-    lighting: "soft warm ambient light, no new ceiling fixtures",
-    accents: hint,
+export function finishesFor(style: string): StyleFinishes & { styleRequest?: string } {
+  const { presetId, customDetails } = describeSpaceStyle(style);
+  const finishes = presetId ? STYLE_FINISHES[presetId] : {
+    walls: "apply the requested color and material uniformly over the previous finish",
+    floor: "follow the requested color and material or keep the existing finish if unspecified",
+    textiles: "follow the requested fabrics, colors and textures on bedding and upholstery",
+    lighting: "match the requested atmosphere using existing light sources, no new ceiling fixtures",
+    accents: "match the requested furniture finishes while preserving the specified pieces",
   };
+  return customDetails
+    ? { ...finishes, styleRequest: `User style request (prioritize these colors, materials and mood): ${customDetails}` }
+    : finishes;
 }
 
 const pct = (value: number) => Math.round(value * 100);
@@ -34,12 +35,14 @@ const area = ({ x0, x1, y0, y1 }: NormalizedBox) => `x ${pct(x0)}–${pct(x1)}%,
 export function buildViewPrompt(input: ViewPromptInput): string {
   const { style, view, furniture, depthCm, hasAnchor, correction, visualInstruction, keptItems = [] } = input;
   const { facing } = view;
+  const hasWindow = view.locked.some((element) => element.kind === "window");
   const finishes = finishesFor(style);
   const lines: string[] = [];
 
   lines.push(
     "IMAGE ROLES",
-    "Image 1 is the photograph to edit. Keep its exact camera, crop, lens perspective, walls, corners, wall steps, ceiling lines and every opening.",
+    "Image 1 is the photograph to edit. Keep its exact camera, crop, lens perspective, walls, corners, ceiling lines and every opening.",
+    "Keep the exact vertical edges, width and 3D relief of every pillar and wall step from floor to ceiling, including those at the image edges. Repaint them with the wall finish without flattening them against the adjoining wall.",
   );
   if (hasAnchor) {
     lines.push("Image 2 is the approved redesign of the SAME room seen from another camera. Copy only its wall paint, floor material, textiles, furniture finishes and lighting mood. Never copy its geometry, camera, openings or furniture positions into image 1.");
@@ -55,6 +58,9 @@ export function buildViewPrompt(input: ViewPromptInput): string {
     lines.push("- Every door, window, light switch, wall step and pillar visible in image 1 stays exactly where it is, fully visible and uncovered.");
   }
   lines.push("If a piece of furniture would overlap a locked element or the floor in front of a door, shift it along its wall or leave it out of this view. Never add, remove or move doors, windows or openings.");
+  lines.push(hasWindow
+    ? "Only restyle curtains over an existing locked window; never add curtains, blinds, rods, or windows on any solid wall."
+    : "Do not add any new windows, curtains, blinds, or curtain rods on solid walls; keep existing walls solid painted masonry unless an edge window is already present in image 1.");
 
   lines.push("", "THIS VIEW");
   if (facing) {
@@ -87,6 +93,7 @@ export function buildViewPrompt(input: ViewPromptInput): string {
     lines.push("", "FURNITURE", "Keep the existing furniture where it is and only restyle it with the finishes below.");
   }
 
+  if (finishes.styleRequest) lines.push("", finishes.styleRequest);
   lines.push(
     "",
     "FINISHES (identical in every view of this room)",
@@ -94,7 +101,7 @@ export function buildViewPrompt(input: ViewPromptInput): string {
   );
 
   if (correction) lines.push("", `FIX FROM THE PREVIOUS ATTEMPT: ${correction}`);
-  if (visualInstruction) lines.push("", `Visual adjustment requested (it must respect the locked elements): ${visualInstruction}`);
+  if (visualInstruction) lines.push("", `Visual adjustment requested (overrides FINISHES where specified and must respect locked elements): ${visualInstruction}`);
 
   lines.push("", "OUTPUT", "A photorealistic interior photograph with exactly the framing of image 1. No text, labels or watermarks.");
   return lines.join("\n");

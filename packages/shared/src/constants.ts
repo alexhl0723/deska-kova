@@ -26,6 +26,34 @@ export const SPACE_STYLES = [
   { id: "industrial-suave", label: "Industrial Suave", swatch: "#CFCBC4", hint: "Metal negro mate, madera cálida" },
 ] as const;
 
+export const MAX_SPACE_STYLE_LENGTH = 240;
+
+export type SpaceStylePresetId = typeof SPACE_STYLES[number]["id"];
+
+export function describeSpaceStyle(style: string): {
+  presetId: SpaceStylePresetId | null;
+  label: string;
+  customDetails: string;
+  promptSummary: string;
+} {
+  const text = style.trim();
+  const separator = text.indexOf("·");
+  const id = separator < 0 ? text : text.slice(0, separator).trim();
+  const preset = SPACE_STYLES.find((entry) => entry.id === id);
+  if (!preset) {
+    return { presetId: null, label: "Estilo personalizado", customDetails: text, promptSummary: text };
+  }
+
+  const customDetails = separator < 0 ? "" : text.slice(separator + 1).trim();
+  const summary = `${preset.label}: ${preset.hint}`;
+  return {
+    presetId: preset.id,
+    label: preset.label,
+    customDetails,
+    promptSummary: customDetails ? `${summary}. Detalles prioritarios: ${customDetails}` : summary,
+  };
+}
+
 export const COUNTRIES = {
   PE: {
     code: "PE",

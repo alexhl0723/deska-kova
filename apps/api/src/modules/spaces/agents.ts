@@ -1,6 +1,6 @@
 import type { SpatialAnalysisData, WeekendStep } from "@deskathon/db";
 import {
-  COUNTRIES, PHYSICS_RULES, inferredProjectionSchema, iterationRouteSchema,
+  COUNTRIES, PHYSICS_RULES, describeSpaceStyle, inferredProjectionSchema, iterationRouteSchema,
   lockedElementKindSchema, viewRelativeWallSchema, wallSideSchema,
   type CountryCode, type KeptItem, type Opening, type PlacedFurniture, type SpaceViewRender,
 } from "@deskathon/shared";
@@ -11,7 +11,7 @@ import {
   getImageEditModel, getSystem1DecisionModel, getVisionFallbackModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
-import { searchStoreProducts } from "../../ai/tools/tavilySearch";
+import { isDirectProductUrl, searchStoreProducts } from "../../ai/tools/tavilySearch";
 import { viewReviewSchema, type ViewReview } from "./acceptance";
 import { compareRender, normalizeRenderForStorage } from "./imageChecks";
 import type { FurnitureCandidate } from "./physics";
@@ -269,6 +269,10 @@ export function keptFurniture(items: KeptItem[], country: CountryCode): Furnitur
   }));
 }
 
+function shortProductStyle(style: ReturnType<typeof describeSpaceStyle>) {
+  return style.presetId ? style.label : style.customDetails.split(/\s+/).slice(0, 4).join(" ");
+}
+
 async function findProduct(params: {
   category: string;
   searchQuery: string;
@@ -279,24 +283,30 @@ async function findProduct(params: {
   style: string;
   instruction?: string;
   allowBunkBed: boolean;
+  strictPriceCap?: boolean;
 }): Promise<FurnitureCandidate | null> {
   if (params.budgetAmount <= 0) return null;
   const { currency } = COUNTRIES[params.country];
-  const hits = (await searchStoreProducts({
-    query: params.searchQuery.slice(0, 120),
-    country: params.country,
-    maxResults: 5,
+  const style = describeSpaceStyle(params.style);
+  const search = async (query: string) => (await searchStoreProducts({
+    query: query.slice(0, 120), country: params.country, maxResults: 5,
   })).filter(({ title }) => !isUnrequestedBunkBed(title, params.allowBunkBed));
+  const firstHits = await search(params.searchQuery);
+  const fallbackQuery = `${params.category} ${shortProductStyle(style)}`.trim();
+  const hits = firstHits.length || fallbackQuery === params.searchQuery ? firstHits : await search(fallbackQuery);
+  const maxLinkedPrice = params.strictPriceCap ? params.budgetAmount : Math.round(params.budgetAmount * 1.35);
   const output = await generateObjectWithFallback({
     schema: productSchema,
     system: spacePrompts.product,
     prompt: JSON.stringify({
-      ...params, currency,
-      hits: hits.map(({ title, content }, index) => ({ index, title, content: content.slice(0, 800) })),
+      ...params, style: style.promptSummary, currency, maxLinkedPrice,
+      hits: hits.map(({ title, url, content }, index) => ({
+        index, title, url, isDirectProduct: isDirectProductUrl(url), content: content.slice(0, 800),
+      })),
     }),
   });
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
-  const priceCap = hit ? Math.round(params.budgetAmount * 1.25) : params.budgetAmount;
+  const priceCap = hit ? maxLinkedPrice : params.budgetAmount;
   if (
     isUnrequestedBunkBed(output.name, params.allowBunkBed) ||
     output.widthCm > params.maxWidthCm || output.depthCm > params.maxDepthCm ||
@@ -335,7 +345,9 @@ export async function runProductFinderAgent(params: ProductContext & {
   const output = await generateObjectWithFallback({
     schema: needsSchema,
     system: spacePrompts.needs,
-    prompt: JSON.stringify({ ...params, currency: COUNTRIES[params.country].currency }),
+    prompt: JSON.stringify({
+      ...params, style: describeSpaceStyle(params.style).promptSummary, currency: COUNTRIES[params.country].currency,
+    }),
   });
   const needs = output.items.filter((need) => !isUnrequestedBunkBed(`${need.category} ${need.searchQuery}`, params.allowBunkBed));
   const shares = needs.reduce((sum, need) => sum + need.targetBudgetShare, 0);
@@ -359,9 +371,12 @@ export async function runProductFinderAgent(params: ProductContext & {
     .map((entry) => entry.value)
     .filter((item) => item !== null);
   const kept = keptFurniture(params.keptItems, params.country);
-  if (products.length === 0 && kept.length === 0) {
+  if (products.length === 0 && (kept.length === 0 || needs.length > 0)) {
     const rejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === "rejected");
     if (rejected) throw rejected.reason;
+    if (needs.length > 0) {
+      throw new Error("No se encontraron muebles compatibles con el presupuesto y las medidas del espacio.");
+    }
   }
   return [...kept, ...products];
 }
@@ -374,9 +389,10 @@ export async function findCompactReplacement(params: ProductContext & { target: 
   return await findProduct({
     ...context,
     category: target.category,
-    searchQuery: `${target.category} compacto ${context.style}`,
+    searchQuery: `${target.category} compacto ${shortProductStyle(describeSpaceStyle(context.style))}`,
     maxWidthCm: reduceWidth ? compactLimit(target.widthCm) : target.widthCm,
     maxDepthCm: reduceWidth ? target.depthCm : compactLimit(target.depthCm),
+    strictPriceCap: true,
   });
 }
 
@@ -489,7 +505,7 @@ export async function runWeekendPlanAgent(params: DesignContext): Promise<Weeken
   const output = await generateObjectWithFallback({
     schema: weekendPlanSchema,
     system: spacePrompts.weekend,
-    prompt: JSON.stringify(params),
+    prompt: JSON.stringify({ ...params, style: describeSpaceStyle(params.style).promptSummary }),
   });
   return output.steps.map((step, index) => ({ ...step, order: index + 1 }));
 }

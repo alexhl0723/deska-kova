@@ -43,6 +43,25 @@ describe("buildViewPrompt", () => {
     expect(base({ view: curtained })).toContain("keep the window opening and curtain rod in place");
     const bare: SpatialView = { ...curtained, locked: [{ ...curtained.locked[0]!, coveredByCurtain: false }] };
     expect(base({ view: bare })).toContain("keep the frame and glass exactly as they are");
+    expect(base({ view: bare })).toContain("Only restyle curtains over an existing locked window");
+  });
+
+  it("forbids new windows and curtains and keeps Nordic finishes free of curtain instructions", () => {
+    const prompt = base({ style: "nordico-calido" });
+    const finishes = prompt.slice(prompt.indexOf("FINISHES"), prompt.indexOf("OUTPUT"));
+    expect(finishes).not.toMatch(/curtains|blinds|curtain rods/i);
+    expect(finishes).toContain("fully covering the previous paint");
+    expect(prompt).toContain("Do not add any new windows, curtains, blinds, or curtain rods on solid walls");
+  });
+
+  it("locks a side pillar and wall step with their floor-to-ceiling relief", () => {
+    const box = { x0: 0, y0: 0, x1: 0.1, y1: 1 };
+    const prompt = base({ view: { ...view, locked: [
+      { kind: "pillar", label: "Pilar izquierdo", wall: "left", box, coveredByCurtain: false },
+      { kind: "wall_step", label: "Mocheta", wall: "right", box, coveredByCurtain: false },
+    ] } });
+    expect(prompt).toContain('pillar "Pilar izquierdo" at x 0–10%, y 0–100% of image 1: preserve its exact vertical edges, width and 3D relief from floor to ceiling');
+    expect(prompt).toContain('wall_step "Mocheta" at x 0–10%, y 0–100% of image 1: preserve its exact vertical edges, width and 3D relief from floor to ceiling');
   });
 
   it("lists hidden pieces only under NOT IN THIS VIEW", () => {
@@ -75,7 +94,7 @@ describe("buildViewPrompt", () => {
   });
 
   it("adds the visual instruction only when provided", () => {
-    expect(base({ visualInstruction: "más luz cálida" })).toContain("Visual adjustment requested (it must respect the locked elements): más luz cálida");
+    expect(base({ visualInstruction: "más luz cálida" })).toContain("Visual adjustment requested (overrides FINISHES where specified and must respect locked elements): más luz cálida");
     expect(base()).not.toContain("Visual adjustment requested");
   });
 
@@ -166,6 +185,19 @@ describe("buildReviewPrompt", () => {
 describe("finishesFor", () => {
   it("returns the fixed sheet for known styles and a generic one otherwise", () => {
     expect(finishesFor("japandi").walls).toContain("#D6CFC2");
-    expect(finishesFor("estilo-raro").walls).toContain("estilo-raro");
+    expect(finishesFor("estilo-raro").styleRequest).toContain("estilo-raro");
+  });
+
+  it("carries the preset palette and prioritizes the user's custom details", () => {
+    const prompt = base({ style: "japandi · paredes terracota, estantería nogal" });
+    expect(prompt).toContain("#D6CFC2");
+    expect(prompt).toContain("User style request (prioritize these colors, materials and mood): paredes terracota, estantería nogal");
+  });
+
+  it("uses the free-text materials and lighting without prescribing preset finishes", () => {
+    const prompt = base({ style: "Paredes arena, baldosa de barro, lino verde y luz cálida" });
+    expect(prompt).toContain("Paredes arena, baldosa de barro, lino verde y luz cálida");
+    expect(prompt).toContain("no new ceiling fixtures");
+    expect(prompt).not.toMatch(/clean light paint|light wood planks|#[A-F0-9]{6}/i);
   });
 });

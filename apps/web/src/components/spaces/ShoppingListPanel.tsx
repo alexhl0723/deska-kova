@@ -91,7 +91,7 @@ export function ShoppingListPanel({
                     <span className="text-[var(--ink-secondary)]">Mueble conservado</span>
                   ) : storeLink ? (
                     <a href={storeLink} target="_blank" rel="noopener noreferrer" className="font-semibold text-[var(--accent-primary)] underline underline-offset-4">
-                      {store || "Ver en tienda"} ↗
+                      {store ? `Ver producto en ${store}` : "Ver producto en tienda"} ↗
                     </a>
                   ) : (
                     <span className="rounded bg-[var(--bg-subtle)] px-2 py-1 text-[var(--ink-secondary)]">

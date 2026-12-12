@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_PROMPT_LENGTH, MAX_SPACE_PHOTOS, PHYSICS_RULES } from "./constants";
+import { MAX_PROMPT_LENGTH, MAX_SPACE_PHOTOS, MAX_SPACE_STYLE_LENGTH, PHYSICS_RULES } from "./constants";
 
 export const countryCodeSchema = z.enum(["PE", "MX"]);
 export const currencyCodeSchema = z.enum(["PEN", "MXN"]);
@@ -91,7 +91,7 @@ export const photoDataUrlSchema = z.string()
 export const createSpaceProjectSchema = z.object({
   title: z.string().trim().min(2, "Ingresa un nombre").max(80),
   goal: z.string().trim().min(2, "Describe el uso del espacio").max(240),
-  style: z.string().trim().min(2).max(60),
+  style: z.string().trim().min(2, "Describe el estilo con al menos 2 caracteres").max(MAX_SPACE_STYLE_LENGTH),
   country: countryCodeSchema.default("PE"),
   budgetAmount: z.number().int().min(100).max(200000),
   widthCm: z.number().int().min(PHYSICS_RULES.minRoomCm).max(PHYSICS_RULES.maxRoomCm).nullable().optional(),
@@ -108,7 +108,7 @@ export const iterateSpaceSchema = z.object({
   widthCm: z.number().int().min(PHYSICS_RULES.minRoomCm).max(PHYSICS_RULES.maxRoomCm).optional(),
   lengthCm: z.number().int().min(PHYSICS_RULES.minRoomCm).max(PHYSICS_RULES.maxRoomCm).optional(),
   budgetAmount: z.number().int().min(100).max(200000).optional(),
-  style: z.string().trim().min(2).max(60).optional(),
+  style: z.string().trim().min(2).max(MAX_SPACE_STYLE_LENGTH).optional(),
   keptItems: z.array(keptItemSchema).max(12).optional(),
   openings: z.array(openingSchema).max(6).optional(),
   targetItemId: z.string().optional(),

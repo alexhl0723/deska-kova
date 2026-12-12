@@ -3,6 +3,7 @@
 import {
   COUNTRIES,
   MAX_SPACE_PHOTOS,
+  MAX_SPACE_STYLE_LENGTH,
   PHYSICS_RULES,
   SPACE_STYLES,
   createSpaceProjectSchema,
@@ -19,6 +20,8 @@ import { ExactMeasuresDrawer } from "./ExactMeasuresDrawer";
 const MAX_PHOTO_SIDE = 1024;
 const fieldClass = "mt-1.5 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2.5 text-sm text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]";
 const secondaryClass = "inline-flex items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold hover:border-[var(--accent-primary)] hover:bg-[var(--accent-soft)] disabled:opacity-50";
+const styleCardClass = "flex h-full flex-col gap-2 rounded-lg border border-[var(--border-strong)] p-2.5 peer-checked:border-[var(--accent-primary)] peer-checked:bg-[var(--accent-soft)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--accent-primary)]";
+const styleOptions = [...SPACE_STYLES, { id: "custom", label: "Tu estilo", swatch: null, hint: "Describe lo que tienes en mente" }];
 
 async function compressPhoto(file: File) {
   const url = URL.createObjectURL(file);
@@ -50,6 +53,7 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
   const [photos, setPhotos] = useState<string[]>([]);
   const [country, setCountry] = useState<CountryCode>("PE");
   const [budget, setBudget] = useState(String(COUNTRIES.PE.defaultBudget));
+  const [styleId, setStyleId] = useState<string>(SPACE_STYLES[0].id);
   const [estimateFromPhoto, setEstimateFromPhoto] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [measures, setMeasures] = useState<{
@@ -67,6 +71,8 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
   const preparing = useRef(false);
   const sending = useRef(false);
   const busy = isSubmitting || isSending;
+  const isCustomStyle = styleId === "custom";
+  const stylePrefix = isCustomStyle ? "" : `${styleId} · `;
   const canAddPhotos = !busy && !isPreparing && photos.length < MAX_SPACE_PHOTOS;
 
   async function addPhotos(files: FileList) {
@@ -109,10 +115,11 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
     if (busy || sending.current || preparing.current) return;
 
     const fields = new FormData(event.currentTarget);
+    const styleDetails = String(fields.get("styleDetails") ?? "").trim();
     const parsed = createSpaceProjectSchema.safeParse({
       title: fields.get("title"),
       goal: fields.get("goal"),
-      style: fields.get("style"),
+      style: isCustomStyle || styleDetails ? `${stylePrefix}${styleDetails}` : styleId,
       country,
       budgetAmount: Number(budget),
       widthCm: estimateFromPhoto ? null : Number(fields.get("widthCm")),
@@ -224,18 +231,30 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
           <section className="space-y-5 p-5 sm:p-6">
             <fieldset className="min-w-0">
               <legend className="mb-3 text-base font-semibold">Estilo</legend>
-              <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-                {SPACE_STYLES.map((style, index) => (
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+                {styleOptions.map((style) => (
                   <label key={style.id} className="cursor-pointer">
-                    <input type="radio" name="style" value={style.id} defaultChecked={index === 0} className="peer sr-only" />
-                    <span className="flex h-full flex-col gap-2 rounded-lg border border-[var(--border-strong)] p-2.5 peer-checked:border-[var(--accent-primary)] peer-checked:bg-[var(--accent-soft)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--accent-primary)]">
-                      <span aria-hidden="true" className="h-7 rounded-sm border border-black/10" style={{ backgroundColor: style.swatch }} />
+                    <input type="radio" name="style" value={style.id} checked={styleId === style.id} onChange={() => setStyleId(style.id)} className="peer sr-only" />
+                    <span className={styleCardClass}>
+                      {style.swatch && <span aria-hidden="true" className="h-7 rounded-sm border border-black/10" style={{ backgroundColor: style.swatch }} />}
                       <span className="text-sm font-semibold">{style.label}</span>
                       <span className="text-xs leading-relaxed text-[var(--ink-secondary)]">{style.hint}</span>
                     </span>
                   </label>
                 ))}
               </div>
+              <label className="mt-3 block text-sm font-medium">
+                Describe o ajusta el estilo a tu gusto
+                <textarea
+                  name="styleDetails"
+                  rows={2}
+                  required={isCustomStyle}
+                  minLength={isCustomStyle ? 2 : undefined}
+                  maxLength={MAX_SPACE_STYLE_LENGTH - stylePrefix.length}
+                  placeholder="Ej: Paredes blanco hueso, madera de nogal, detalles negro mate, ambiente cálido"
+                  className={fieldClass}
+                />
+              </label>
             </fieldset>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-sm font-medium">País

@@ -191,7 +191,10 @@ export async function executeSpacePipeline(params: {
   const previousBunkBedPreference = (reusePrevious ? previous.spatialAnalysisJson?.allowBunkBed : undefined) ??
     bunkBedPreference(project.goal) ?? false;
   const allowBunkBed = (target ? undefined : bunkBedPreference(patch?.instruction)) ?? previousBunkBedPreference;
-  const budgetExceeded = previousItems.reduce((sum, item) => sum + item.price, 0) > project.budgetAmount;
+  const conflictIds = new Set(detail.items.filter((item) => item.fitStatus === "conflict").map((item) => item.id));
+  const budgetExceeded = detail.items
+    .filter((item) => item.fitStatus !== "conflict")
+    .reduce((sum, item) => sum + item.price, 0) > project.budgetAmount;
   let route = decision.route;
   if (target) route = "re_search_item";
   else if (!reusePrevious) route = "full_pipeline";
@@ -199,7 +202,8 @@ export async function executeSpacePipeline(params: {
   else if (patch?.forceRoute) route = patch.forceRoute;
   else if (budgetExceeded || (patch?.style && patch.style !== detail.project.style)) route = "full_pipeline";
   else if (layoutChanged) route = "re_layout";
-  if (budgetExceeded && (route === "re_layout" || route === "re_render")) {
+  const visualOnly = route === "re_render" && !layoutChanged && project.budgetAmount === detail.project.budgetAmount;
+  if (budgetExceeded && !visualOnly && (route === "re_layout" || route === "re_render")) {
     throw new SpacePipelineError("El presupuesto actualizado requiere volver a buscar muebles.");
   }
   emit({
@@ -297,7 +301,9 @@ export async function executeSpacePipeline(params: {
       const started = performance.now();
       if (target) {
         const others = candidates.filter((item) => item.id !== target.id);
-        const remaining = project.budgetAmount - others.reduce((sum, item) => sum + item.price, 0);
+        const remaining = project.budgetAmount - others
+          .filter((item) => !conflictIds.has(item.id))
+          .reduce((sum, item) => sum + item.price, 0);
         const replacement = await findCompactReplacement({ ...productContext, target, budgetAmount: remaining });
         if (!replacement) throw new SpacePipelineError("No se encontró un reemplazo compacto compatible con el presupuesto.");
         candidates = [...others, replacement];
@@ -384,7 +390,7 @@ export async function executeSpacePipeline(params: {
       photoIndex, facing: null, image: null, status: "failed", attempts: 0, anchored: false,
       note: "No pudimos generar el rediseño visual.",
     }))),
-    runWeekendPlanAgent(design),
+    runWeekendPlanAgent(design).catch(() => []),
   ]);
   const visual = summarizeRenders(renders);
   emit({
