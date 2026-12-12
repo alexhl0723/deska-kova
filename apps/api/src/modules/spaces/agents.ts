@@ -6,7 +6,7 @@ import {
 import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
 import {
-  getFastModel, getGatewayImageFallbackModel, getGatewayImageModel, getGoogleFastModel, getGroqFastModel,
+  getFastModel, getGatewayImageModel, getGoogleFastModel, getGroqFastModel,
   getImageEditModel, getSystem1DecisionModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
@@ -249,10 +249,11 @@ async function findProduct(params: {
     }),
   });
   const hit = output.hitIndex === null ? undefined : hits[output.hitIndex];
+  const priceCap = hit ? Math.round(params.budgetAmount * 1.25) : params.budgetAmount;
   if (
     isUnrequestedBunkBed(output.name, params.allowBunkBed) ||
     output.widthCm > params.maxWidthCm || output.depthCm > params.maxDepthCm ||
-    output.price > params.budgetAmount || (output.hitIndex !== null && !hit)
+    output.price > priceCap || (output.hitIndex !== null && !hit)
   ) return null;
 
   return {
@@ -387,7 +388,7 @@ export function buildVisualPrompt(params: VisualContext) {
     ...(obstacles.length ? ["Fixed floor projections:", ...obstacles] : []),
     "Furniture manifest:",
     ...(furniture.length ? furniture : ["No freestanding furniture to place."]),
-    `Apply ${styleLabel} only to architectural finishes and ambient light. ${styleDirective} Preserve every listed furniture material and color.`,
+    `Apply ${styleLabel} to architectural finishes, bedding/textiles, flooring and ambient light. ${styleDirective} Use crisp solid neutral linen on any bed in view and preserve every listed furniture material and color.`,
     "Remove all visual clutter, loose clothes, hanging coats, bags, towels, messy sheets, boxes, and exposed cables.",
     params.instruction ? `Apply this adjustment only within the furniture manifest and locked geometry: ${params.instruction}.` : "",
     "Keep visible architectural edges recognizable and all door access paths clear. Add a chair, lamp, shelf or other freestanding piece only if it is explicitly listed in the manifest.",
@@ -424,41 +425,38 @@ export async function runVisualRedesignAgent(params: VisualContext & { primaryPh
   const promptText = buildVisualPrompt(params);
   const deadline = AbortSignal.timeout(70_000);
   const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
-  const gatewayModels = [getGatewayImageModel(), getGatewayImageFallbackModel()].filter((model) => model !== null);
-  if (gatewayModels.length > 0) {
+  const gatewayImageModel = getGatewayImageModel();
+  if (gatewayImageModel) {
     const imageBytes = decodeDataUrlToBytes(primaryPhoto);
     let correction = "";
-    let bestGeometryCandidate: string | null = null;
-    for (const model of gatewayModels) {
+    let bestCandidate: string | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const result = await generateImage({
-          model,
+          model: gatewayImageModel,
           prompt: {
-            text: correction ? `${promptText}\nAvoid these deviations from an earlier attempt: ${correction}` : promptText,
+            text: correction ? `${promptText}\nFix these issues from the earlier attempt: ${correction}` : promptText,
             images: [imageBytes],
           },
-          abortSignal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          abortSignal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
           maxRetries: 0,
         });
         const image = result.images[0];
-        if (image) {
-          const edited = `data:${image.mediaType};base64,${image.base64}`;
-          const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal).catch(() => null);
-          if (!review) {
-            bestGeometryCandidate ??= edited;
-            continue;
-          }
-          if (review.geometryMatches && review.furnitureMatches) return edited;
-          if (review.geometryMatches && !/\bidentical\b/i.test(review.correction)) {
-            bestGeometryCandidate ??= edited;
-          }
-          correction = review.correction;
+        if (!image) continue;
+        const edited = `data:${image.mediaType};base64,${image.base64}`;
+        const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal).catch(() => null);
+        if (!review) return edited;
+        if (review.geometryMatches && review.furnitureMatches) return edited;
+        if (review.geometryMatches && !/\bidentical\b/i.test(review.correction)) {
+          return edited;
         }
+        bestCandidate ??= edited;
+        correction = review.correction;
       } catch {
-        // Fall through to secondary image model before falling back to best geometry-valid candidate
+        break;
       }
     }
-    return bestGeometryCandidate;
+    return bestCandidate;
   }
 
   try {
