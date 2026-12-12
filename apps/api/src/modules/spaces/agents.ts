@@ -412,7 +412,7 @@ function decodeDataUrlToBytes(photo: string): Uint8Array | string {
 // Verified in smoke-test (Task 0): bfl/flux-2-pro accepts the option via AI Gateway without warnings.
 export const FLUX_PROVIDER_OPTIONS = { blackForestLabs: { promptUpsampling: false } };
 
-const GEMINI_REVIEW_PROVIDER_OPTIONS = { google: { thinkingConfig: { thinkingBudget: 1024 } } };
+const GEMINI_REVIEW_PROVIDER_OPTIONS = { google: { thinkingConfig: { thinkingBudget: 512 } } };
 
 async function generateViewImage(input: { prompt: string; images: string[]; seed: number; signal: AbortSignal }): Promise<string | null> {
   const gatewayImageModel = getGatewayImageModel();
