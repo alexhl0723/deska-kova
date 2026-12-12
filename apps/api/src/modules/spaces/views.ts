@@ -98,6 +98,33 @@ export function toPlanOpening(
 const MERGE_OVERLAP_RATIO = 0.3;
 const MAX_INFERRED_OPENINGS = 6;
 
+/**
+ * Fix a common vision error where a frontal door/window near the left/right edge of the far wall
+ * gets labeled "left"/"right" simply because it sits on the left/right half of the image frame.
+ */
+export function normalizeMisclassifiedFrontalOpenings(
+  locked: SpatialView["locked"],
+  openings: RawViewOpening[],
+): RawViewOpening[] {
+  const frontalBoxes = openings.filter((item) => item.wall === "far");
+  return openings.map((opening) => {
+    if (opening.wall === "far") return opening;
+    const match = locked.find((el) => el.kind === opening.kind && el.wall === opening.wall);
+    if (!match) return opening;
+    const { x0, x1, y1 } = match.box;
+    const boxWidth = x1 - x0;
+    const isLeftCornerFrontal = opening.wall === "left" && x1 <= 0.48 && opening.offsetRatio <= 0.25;
+    const isRightCornerFrontal = opening.wall === "right" && x0 >= 0.52 && opening.offsetRatio + opening.spanRatio >= 0.75;
+    if (y1 >= 0.96 || boxWidth < 0.18 || (!isLeftCornerFrontal && !isRightCornerFrontal)) return opening;
+    const alreadyOnFar = frontalBoxes.some((farOpening) => {
+      if (farOpening.kind !== opening.kind) return false;
+      const overlap = Math.min(farOpening.offsetRatio + farOpening.spanRatio, x1) - Math.max(farOpening.offsetRatio, x0);
+      return overlap >= MERGE_OVERLAP_RATIO * Math.min(farOpening.spanRatio, boxWidth);
+    });
+    return alreadyOnFar ? opening : { ...opening, wall: "far", offsetRatio: x0, spanRatio: boxWidth };
+  });
+}
+
 export function deriveInferredOpenings(
   views: Array<{ facing: WallSide | null; openings: RawViewOpening[] }>,
 ): InferredOpening[] {

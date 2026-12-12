@@ -54,6 +54,21 @@ describe("finalizeSpatialAnalysis", () => {
     expect(analysis.inferredOpenings).toHaveLength(1);
     expect(analysis.inferredOpenings![0]!.kind).toBe("door");
   });
+  it("upgrades a frontal far-wall door mislabeled as left wall using its locked box", () => {
+    const analysis = finalizeSpatialAnalysis({
+      estimatedWidthCm: 280, estimatedLengthCm: 320, naturalLightDirection: "", existingFeatures: [], recommendedZones: [],
+      inferredProjections: [],
+      views: [
+        {
+          photoIndex: 0, facing: "north",
+          locked: [{ kind: "door", label: "Puerta", wall: "left", box: box(0, 100, 300, 900), coveredByCurtain: false }],
+          furniture: [],
+          openings: [{ kind: "door", wall: "left", offsetRatio: 0, spanRatio: 0.3 }],
+        },
+      ],
+    }, { photoCount: 1, widthCm: 280, lengthCm: 320 });
+    expect(analysis.inferredOpenings).toEqual([{ kind: "door", wall: "north", offsetRatio: 0, spanRatio: 0.3 }]);
+  });
 });
 
 describe("spatial prompt", () => {

@@ -19,7 +19,7 @@ import { MULTI_REFERENCE_ENABLED, renderAllViews, type MultiViewInput, type Rend
 import { buildReviewPrompt } from "./visualPrompt";
 import { withVisionFallback } from "./visionFallback";
 import {
-  MOVABLE_FURNITURE_RE, deriveInferredOpenings, fixedArchitecture, normalizeSpatialViews, type RawSpatialView,
+  MOVABLE_FURNITURE_RE, deriveInferredOpenings, fixedArchitecture, normalizeMisclassifiedFrontalOpenings, normalizeSpatialViews, type RawSpatialView,
 } from "./views";
 
 const system1DecisionSchema = z.object({
@@ -183,9 +183,9 @@ export function finalizeSpatialAnalysis(
 ): SpatialAnalysisData {
   const views = normalizeSpatialViews(output.views as RawSpatialView[], params.photoCount);
   // Same rule as normalizeSpatialViews: only the first raw view of each valid photo index counts.
-  const firstRawViews = views.flatMap(({ photoIndex, facing }) => {
+  const firstRawViews = views.flatMap(({ photoIndex, facing, locked }) => {
     const raw = output.views.find((candidate) => candidate.photoIndex === photoIndex);
-    return raw ? [{ facing, openings: raw.openings }] : [];
+    return raw ? [{ facing, openings: normalizeMisclassifiedFrontalOpenings(locked, raw.openings) }] : [];
   });
   const { views: _rawViews, ...rest } = output;
   return {
@@ -412,7 +412,7 @@ function decodeDataUrlToBytes(photo: string): Uint8Array | string {
 // Verified in smoke-test (Task 0): bfl/flux-2-pro accepts the option via AI Gateway without warnings.
 export const FLUX_PROVIDER_OPTIONS = { blackForestLabs: { promptUpsampling: false } };
 
-const GEMINI_REVIEW_PROVIDER_OPTIONS = { google: { thinkingConfig: { thinkingBudget: 512 } } };
+const GEMINI_REVIEW_PROVIDER_OPTIONS = { google: { thinkingConfig: { thinkingBudget: 1024 } } };
 
 async function generateViewImage(input: { prompt: string; images: string[]; seed: number; signal: AbortSignal }): Promise<string | null> {
   const gatewayImageModel = getGatewayImageModel();

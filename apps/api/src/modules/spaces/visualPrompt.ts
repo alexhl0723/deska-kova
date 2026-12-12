@@ -42,7 +42,7 @@ export function buildViewPrompt(input: ViewPromptInput): string {
   lines.push(
     "IMAGE ROLES",
     "Image 1 is the photograph to edit. Keep its exact camera, crop, lens perspective, walls, corners, ceiling lines and every opening.",
-    "Keep the exact vertical edges, width and 3D relief of every pillar and wall step from floor to ceiling, including those at the image edges. Repaint them with the wall finish without flattening them against the adjoining wall.",
+    "Keep the exact vertical edges, width and 3D relief of every structural column, pillar and wall step from floor to ceiling, especially those near the outer left/right edges (0-25% or 75-100%) or beside windows and doors. Repaint them with the wall finish; NEVER flatten a stepped corner into a straight two-wall 90-degree corner.",
   );
   if (hasAnchor) {
     lines.push("Image 2 is the approved redesign of the SAME room seen from another camera. Copy only its wall paint, floor material, textiles, furniture finishes and lighting mood. Never copy its geometry, camera, openings or furniture positions into image 1.");
@@ -56,6 +56,9 @@ export function buildViewPrompt(input: ViewPromptInput): string {
     }
   } else {
     lines.push("- Every door, window, light switch, wall step and pillar visible in image 1 stays exactly where it is, fully visible and uncovered.");
+  }
+  if (!view.locked.some((element) => element.kind === "pillar" || element.kind === "wall_step")) {
+    lines.push("- Preserve any vertical projecting corner column or wall step visible near the left or right image borders from floor to ceiling; place nearby desks or furniture cleanly beside its step without flattening it.");
   }
   lines.push("If a piece of furniture would overlap a locked element or the floor in front of a door, shift it along its wall or leave it out of this view. Never add, remove or move doors, windows or openings.");
   lines.push(hasWindow
