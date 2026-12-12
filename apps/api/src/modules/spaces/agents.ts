@@ -1,17 +1,26 @@
 import type { SpatialAnalysisData, WeekendStep } from "@deskathon/db";
 import {
-  COUNTRIES, PHYSICS_RULES, SPACE_STYLES, inferredOpeningSchema, inferredProjectionSchema, iterationRouteSchema,
-  type CountryCode, type FixedObstacle, type KeptItem, type Opening, type PlacedFurniture,
+  COUNTRIES, PHYSICS_RULES, inferredProjectionSchema, iterationRouteSchema,
+  lockedElementKindSchema, viewRelativeWallSchema, wallSideSchema,
+  type CountryCode, type KeptItem, type Opening, type PlacedFurniture, type SpaceViewRender,
 } from "@deskathon/shared";
 import { experimental_decide, generateImage, generateText, Output, type Experimental_DownloadFunction } from "ai";
 import { z } from "zod";
 import {
   getFastModel, getGatewayImageModel, getGoogleFastModel, getGroqFastModel,
-  getImageEditModel, getSystem1DecisionModel, getVisionModel,
+  getImageEditModel, getSystem1DecisionModel, getVisionFallbackModel, getVisionModel,
 } from "../../ai/provider";
 import { spacePrompts } from "../../ai/prompts/spaces";
 import { searchStoreProducts } from "../../ai/tools/tavilySearch";
+import { viewReviewSchema, type ViewReview } from "./acceptance";
+import { compareRender, normalizeRenderForStorage } from "./imageChecks";
 import type { FurnitureCandidate } from "./physics";
+import { MULTI_REFERENCE_ENABLED, renderAllViews, type MultiViewInput, type RenderDeps } from "./renderViews";
+import { buildReviewPrompt } from "./visualPrompt";
+import { withVisionFallback } from "./visionFallback";
+import {
+  MOVABLE_FURNITURE_RE, deriveInferredOpenings, fixedArchitecture, normalizeSpatialViews, type RawSpatialView,
+} from "./views";
 
 const system1DecisionSchema = z.object({
   viable: z.boolean(),
@@ -129,14 +138,35 @@ export async function runSystem1Precheck(params: {
 }
 
 const roomDimension = z.number().int().min(PHYSICS_RULES.minRoomCm).max(PHYSICS_RULES.maxRoomCm);
+// Vertex rejects structured-output schemas with too many states ("invalid argument"): nested maxItems and integer
+// ranges trip it. This schema therefore carries no numeric bounds or string/array limits; views.ts clamps and trims.
+const box1000Schema = z.object({ ymin: z.number(), xmin: z.number(), ymax: z.number(), xmax: z.number() });
+const rawSpatialViewSchema = z.object({
+  photoIndex: z.number().int(),
+  facing: wallSideSchema,
+  locked: z.array(z.object({
+    kind: lockedElementKindSchema,
+    label: z.string(),
+    wall: z.enum(["far", "left", "right", "ceiling", "floor"]),
+    box: box1000Schema,
+    coveredByCurtain: z.boolean(),
+  })),
+  furniture: z.array(z.object({ label: z.string(), box: box1000Schema })),
+  openings: z.array(z.object({
+    kind: z.enum(["door", "window"]),
+    wall: viewRelativeWallSchema,
+    offsetRatio: z.number(),
+    spanRatio: z.number(),
+  })),
+});
 const spatialSchema = z.object({
   estimatedWidthCm: roomDimension,
   estimatedLengthCm: roomDimension,
   naturalLightDirection: z.string(),
   existingFeatures: z.array(z.string()).max(12),
   recommendedZones: z.array(z.string()).max(4),
-  inferredOpenings: z.array(inferredOpeningSchema).max(6),
   inferredProjections: z.array(inferredProjectionSchema).max(6),
+  views: z.array(rawSpatialViewSchema),
 });
 
 // Inline uploads need no download. Remote images may only be passed through to a provider
@@ -147,8 +177,27 @@ const providerImageUrlsOnly: Experimental_DownloadFunction = async (requests) =>
     return null;
   });
 
-// Architectural projections only; standalone furniture belongs in keptItems rather than fixed floor obstacles.
-const MOVABLE_FURNITURE_RE = /\b(?:armarios?|roperos?|closets?|clósets?|estanter[ií]as?|libreros?|repisas?|camas?|literas?|camarotes?|escritorios?|mesas?|sillas?|sillones?|sof[aá]s?|veladores?|c[oó]modas?|muebles?|wardrobes?|closets?|shelves?|bookcases?|desks?|beds?|chairs?|nightstands?)\b/i;
+export function finalizeSpatialAnalysis(
+  output: z.infer<typeof spatialSchema>,
+  params: { photoCount: number; widthCm: number | null; lengthCm: number | null },
+): SpatialAnalysisData {
+  const views = normalizeSpatialViews(output.views as RawSpatialView[], params.photoCount);
+  // Same rule as normalizeSpatialViews: only the first raw view of each valid photo index counts.
+  const firstRawViews = views.flatMap(({ photoIndex, facing }) => {
+    const raw = output.views.find((candidate) => candidate.photoIndex === photoIndex);
+    return raw ? [{ facing, openings: raw.openings }] : [];
+  });
+  const { views: _rawViews, ...rest } = output;
+  return {
+    ...rest,
+    views,
+    inferredOpenings: deriveInferredOpenings(firstRawViews),
+    inferredProjections: output.inferredProjections.filter(({ label }) => !MOVABLE_FURNITURE_RE.test(label)),
+    existingFeatures: fixedArchitecture(output.existingFeatures),
+    estimatedWidthCm: params.widthCm ?? output.estimatedWidthCm,
+    estimatedLengthCm: params.lengthCm ?? output.estimatedLengthCm,
+  };
+}
 
 export async function runSpatialVisionAgent(params: {
   photos: string[];
@@ -158,8 +207,9 @@ export async function runSpatialVisionAgent(params: {
   openings: Opening[];
 }): Promise<SpatialAnalysisData> {
   const { photos, ...context } = params;
-  const { output } = await generateText({
-    model: getVisionModel(),
+  const models = { primary: getVisionModel(), fallback: getVisionFallbackModel() };
+  const { output } = await withVisionFallback((model, isFallback) => generateText({
+    model,
     system: spacePrompts.spatial,
     output: Output.object({ schema: spatialSchema }),
     experimental_download: providerImageUrlsOnly,
@@ -170,15 +220,12 @@ export async function runSpatialVisionAgent(params: {
         ...photos.map((data) => ({ type: "file" as const, mediaType: "image", data })),
       ],
     }],
-    abortSignal: AbortSignal.timeout(45_000),
+    providerOptions: { google: { thinkingConfig: { thinkingBudget: 1024 } } },
+    temperature: 0,
+    abortSignal: AbortSignal.timeout(isFallback ? 30_000 : 45_000),
     maxRetries: 0,
-  });
-  return {
-    ...output,
-    inferredProjections: output.inferredProjections.filter(({ label }) => !MOVABLE_FURNITURE_RE.test(label)),
-    estimatedWidthCm: params.widthCm ?? output.estimatedWidthCm,
-    estimatedLengthCm: params.lengthCm ?? output.estimatedLengthCm,
-  };
+  }), models);
+  return finalizeSpatialAnalysis(output, { photoCount: photos.length, widthCm: params.widthCm, lengthCm: params.lengthCm });
 }
 
 const furnitureDimension = z.number().int().min(1).max(500);
@@ -340,148 +387,94 @@ interface DesignContext {
   instruction?: string;
 }
 
-interface VisualContext extends DesignContext {
-  widthCm: number;
-  lengthCm: number;
-  heightCm: number | null;
-  openings: Opening[];
-  fixedObstacles: FixedObstacle[];
-  existingFeatures: string[];
-}
-
 function decodeDataUrlToBytes(photo: string): Uint8Array | string {
   const match = photo.match(/^data:[^;]+;base64,(.+)$/);
   if (!match?.[1]) return photo;
   return Uint8Array.from(Buffer.from(match[1], "base64"));
 }
 
-const STYLE_VISUAL_DIRECTIVES: Record<string, string> = {
-  "nordico-calido": "Warm matte alabaster off-white (#F5F2EC) wall finish and warm ambient daylight.",
-  "japandi": "Calm warm greige limewash wall finish and diffused architectural lighting.",
-  "setup-limpio": "Crisp warm off-white wall finish, discreet cable management and soft ambient light.",
-  "industrial-suave": "Soft warm stone plaster wall finish, clean off-white ceiling finish and warm architectural lighting.",
-};
+// Verified in smoke-test (Task 0): bfl/flux-2-pro accepts the option via AI Gateway without warnings.
+export const FLUX_PROVIDER_OPTIONS = { blackForestLabs: { promptUpsampling: false } };
 
-export function buildVisualPrompt(params: VisualContext) {
-  const styleMeta = SPACE_STYLES.find((entry) => entry.id === params.style);
-  const styleLabel = styleMeta?.label ?? params.style;
-  const styleDirective = STYLE_VISUAL_DIRECTIVES[params.style] ?? `Use clean finishes matching ${styleMeta?.hint ?? params.style}.`;
-  const furniture = params.items.filter((item) => item.fitStatus !== "conflict").map((item) => {
-    const rotated = item.rotationDeg === 90 || item.rotationDeg === 270;
-    const width = rotated ? item.depthCm : item.widthCm;
-    const depth = rotated ? item.widthCm : item.depthCm;
-    return `- ${item.name} (${item.category}, ${item.isKept ? "keep original piece" : "selected purchase"}), footprint ${width} cm west–east × ${depth} cm north–south. Top-left corner ${item.xCm} cm from west and ${item.yCm} cm from north. Near edges ${params.widthCm - item.xCm - width} cm from east and ${params.lengthCm - item.yCm - depth} cm from south.`;
-  });
-  const wallNames = { north: "far", south: "near", west: "left", east: "right" };
-  const openings = params.openings.map(({ kind, wall, offsetCm, widthCm }) => {
-    const corner = wall === "north" || wall === "south" ? "west end" : "north end";
-    return `- ${kind} on ${wall} (${wallNames[wall]}) wall, ${offsetCm} cm from its ${corner}, ${widthCm} cm wide.`;
-  });
-  const obstacles = params.fixedObstacles.map(({ label, xCm, yCm, widthCm, depthCm }) =>
-    `- ${label}, ${widthCm} × ${depthCm} cm footprint, ${xCm} cm from west and ${yCm} cm from north.`);
+const GEMINI_REVIEW_PROVIDER_OPTIONS = { google: { thinkingConfig: { thinkingBudget: 512 } } };
 
-  return [
-    spacePrompts.visual,
-    `Room plan: ${params.widthCm} cm wide × ${params.lengthCm} cm long${params.heightCm ? ` × ${params.heightCm} cm tall` : ""}. North is the far wall in the original photograph, west is the left wall, east is the right wall and south is the near wall. The origin is the northwest corner.`,
-    ...(openings.length ? ["Openings to preserve and keep accessible. The plan coordinates are for locating them; the visible photo edges determine their exact appearance and placement:", ...openings] : []),
-    ...(params.existingFeatures.length ? ["Fixed features visible in the reference:", ...params.existingFeatures] : []),
-    ...(obstacles.length ? ["Fixed floor projections:", ...obstacles] : []),
-    "Furniture manifest:",
-    ...(furniture.length ? furniture : ["No freestanding furniture to place."]),
-    `Apply ${styleLabel} to architectural finishes, bedding/textiles, flooring and ambient light. ${styleDirective} Use crisp solid neutral linen on any bed in view and preserve every listed furniture material and color.`,
-    "Remove all visual clutter, loose clothes, hanging coats, bags, towels, messy sheets, boxes, and exposed cables.",
-    params.instruction ? `Apply this adjustment only within the furniture manifest and locked geometry: ${params.instruction}.` : "",
-    "Keep visible architectural edges recognizable and all door access paths clear. Add a chair, lamp, shelf or other freestanding piece only if it is explicitly listed in the manifest.",
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-
-const visualReviewSchema = z.object({
-  geometryMatches: z.boolean(),
-  furnitureMatches: z.boolean(),
-  correction: z.string().max(500),
-});
-
-async function reviewVisualDesign(original: string, edited: string, prompt: string, signal: AbortSignal) {
-  const { output } = await generateText({
-    model: getVisionModel(),
-    system: spacePrompts.visualReview,
-    output: Output.object({ schema: visualReviewSchema }),
-    experimental_download: providerImageUrlsOnly,
-    messages: [{ role: "user", content: [
-      { type: "text", text: prompt },
-      { type: "file", mediaType: "image", data: original },
-      { type: "file", mediaType: "image", data: edited },
-    ] }],
-    abortSignal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
-    maxRetries: 0,
-  });
-  return output;
-}
-
-export async function runVisualRedesignAgent(params: VisualContext & { primaryPhoto: string; signal?: AbortSignal }): Promise<string | null> {
-  const { primaryPhoto } = params;
-  const promptText = buildVisualPrompt(params);
-  const deadline = AbortSignal.timeout(70_000);
-  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+async function generateViewImage(input: { prompt: string; images: string[]; seed: number; signal: AbortSignal }): Promise<string | null> {
   const gatewayImageModel = getGatewayImageModel();
-  if (gatewayImageModel) {
-    const imageBytes = decodeDataUrlToBytes(primaryPhoto);
-    let correction = "";
-    let bestCandidate: string | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const result = await generateImage({
-          model: gatewayImageModel,
-          prompt: {
-            text: correction ? `${promptText}\nFix these issues from the earlier attempt: ${correction}` : promptText,
-            images: [imageBytes],
-          },
-          abortSignal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
-          maxRetries: 0,
-        });
-        const image = result.images[0];
-        if (!image) continue;
-        const edited = `data:${image.mediaType};base64,${image.base64}`;
-        const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal).catch(() => null);
-        if (!review) return edited;
-        if (review.geometryMatches && review.furnitureMatches) return edited;
-        if (review.geometryMatches && !/\bidentical\b/i.test(review.correction)) {
-          return edited;
-        }
-        bestCandidate ??= edited;
-        correction = review.correction;
-      } catch {
-        break;
-      }
-    }
-    return bestCandidate;
-  }
-
   try {
+    if (gatewayImageModel) {
+      const result = await generateImage({
+        model: gatewayImageModel,
+        prompt: { text: input.prompt, images: input.images.map(decodeDataUrlToBytes) },
+        seed: input.seed,
+        providerOptions: FLUX_PROVIDER_OPTIONS,
+        abortSignal: input.signal,
+        maxRetries: 0,
+      });
+      const image = result.images[0];
+      return image ? `data:${image.mediaType};base64,${image.base64}` : null;
+    }
+    // Without the Gateway only the Gemini image editor is available: it edits the photo alone (no style anchor).
     const result = await generateText({
       model: getImageEditModel(),
       messages: [{
         role: "user",
         content: [
-          { type: "text", text: promptText },
-          { type: "file", mediaType: "image", data: primaryPhoto },
+          { type: "text", text: input.prompt },
+          { type: "file", mediaType: "image", data: input.images[0]! },
         ],
       }],
       providerOptions: { google: { responseModalities: ["IMAGE"] } },
       experimental_download: providerImageUrlsOnly,
-      abortSignal: AbortSignal.any([signal, AbortSignal.timeout(28_000)]),
+      abortSignal: input.signal,
       maxRetries: 0,
     });
     const file = result.files.find(({ mediaType }) => ["image/png", "image/jpeg", "image/webp"].includes(mediaType));
-    if (!file) return null;
-    const edited = `data:${file.mediaType};base64,${file.base64}`;
-    const review = await reviewVisualDesign(primaryPhoto, edited, promptText, signal);
-    return review.geometryMatches && review.furnitureMatches ? edited : null;
+    return file ? `data:${file.mediaType};base64,${file.base64}` : null;
+  } catch (error) {
+    console.warn("[visual] la generación de imagen falló:", error instanceof Error ? error.message.slice(0, 200) : "error");
+    return null;
+  }
+}
+
+async function reviewViewImage(input: {
+  prompt: string; original: string; render: string; anchor: string | null; signal: AbortSignal;
+}): Promise<ViewReview | null> {
+  try {
+    const prompt = buildReviewPrompt(input.prompt, input.anchor !== null);
+    const { output } = await withVisionFallback((model) => generateText({
+      model,
+      system: spacePrompts.viewReview,
+      output: Output.object({ schema: viewReviewSchema }),
+      experimental_download: providerImageUrlsOnly,
+      messages: [{ role: "user", content: [
+        { type: "text", text: prompt },
+        { type: "file", mediaType: "image", data: input.original },
+        { type: "file", mediaType: "image", data: input.render },
+        ...(input.anchor ? [{ type: "file" as const, mediaType: "image", data: input.anchor }] : []),
+      ] }],
+      providerOptions: GEMINI_REVIEW_PROVIDER_OPTIONS,
+      temperature: 0,
+      abortSignal: input.signal, // already capped to the time left before the view deadline
+      maxRetries: 0,
+    }), { primary: getVisionModel(), fallback: getVisionFallbackModel() }, { signal: input.signal });
+    return output;
   } catch {
     return null;
   }
+}
+
+export const realRenderDeps: RenderDeps = {
+  generate: generateViewImage,
+  review: reviewViewImage,
+  check: compareRender,
+  normalize: normalizeRenderForStorage,
+  now: Date.now,
+};
+
+export function runMultiViewRedesign(input: MultiViewInput): Promise<SpaceViewRender[]> {
+  // The style anchor travels as a second reference image, which only the Gateway image model accepts.
+  const multiReference = input.multiReference ?? (Boolean(getGatewayImageModel()) && MULTI_REFERENCE_ENABLED);
+  return renderAllViews({ ...input, multiReference }, realRenderDeps);
 }
 
 const weekendPlanSchema = z.object({

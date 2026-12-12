@@ -2,6 +2,8 @@ export const APP_NAME = "KovaSpace";
 
 export const MAX_PROMPT_LENGTH = 4000;
 
+export const MAX_SPACE_PHOTOS = 3;
+
 const googleVisionModel = "gemini-2.5-flash";
 
 export const AI_MODELS = {
@@ -10,6 +12,7 @@ export const AI_MODELS = {
   groqReasoning: "openai/gpt-oss-120b",
   groqTools: "qwen/qwen3.8-27b",
   googleVision: googleVisionModel,
+  googleVisionLite: "gemini-2.5-flash-lite",
   googleFast: googleVisionModel,
   googleImageEdit: "gemini-2.5-flash-image",
   gatewayImageEdit: "bfl/flux-2-pro",
@@ -47,6 +50,7 @@ export const PHYSICS_RULES = {
   minPassClearanceCm: 60,
   tightPassClearanceCm: 45,
   windowClearanceCm: 30,
+  tallWindowClearanceCm: 120,
   minRoomCm: 150,
   maxRoomCm: 1500,
 } as const;

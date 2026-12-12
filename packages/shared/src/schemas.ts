@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_PROMPT_LENGTH, PHYSICS_RULES } from "./constants";
+import { MAX_PROMPT_LENGTH, MAX_SPACE_PHOTOS, PHYSICS_RULES } from "./constants";
 
 export const countryCodeSchema = z.enum(["PE", "MX"]);
 export const currencyCodeSchema = z.enum(["PEN", "MXN"]);
@@ -46,6 +46,48 @@ export const keptItemSchema = z.object({
   depthCm: z.number().int().min(20).max(500),
 });
 
+export const viewRelativeWallSchema = z.enum(["far", "left", "right"]);
+export const lockedElementKindSchema = z.enum([
+  "door", "window", "switch", "outlet", "pillar", "wall_step", "niche", "beam", "radiator", "built_in", "other",
+]);
+export const normalizedBoxSchema = z.object({
+  x0: z.number().min(0).max(1),
+  y0: z.number().min(0).max(1),
+  x1: z.number().min(0).max(1),
+  y1: z.number().min(0).max(1),
+});
+export const lockedElementSchema = z.object({
+  kind: lockedElementKindSchema,
+  label: z.string().trim().min(1).max(80),
+  wall: viewRelativeWallSchema.nullable(), // null = techo o piso
+  box: normalizedBoxSchema, // coordenadas 0..1 de ESA foto
+  coveredByCurtain: z.boolean(), // solo puede ser true en ventanas
+});
+export const viewFurnitureSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  box: normalizedBoxSchema,
+});
+export const spatialViewSchema = z.object({
+  photoIndex: z.number().int().min(0).max(MAX_SPACE_PHOTOS - 1),
+  facing: wallSideSchema.nullable(), // muro del plano al fondo; la foto 0 siempre "north"
+  locked: z.array(lockedElementSchema).max(10),
+  furniture: z.array(viewFurnitureSchema).max(10),
+});
+export const viewRenderStatusSchema = z.enum(["ok", "approximate", "failed"]);
+export const spaceViewRenderSchema = z.object({
+  photoIndex: z.number().int().min(0).max(MAX_SPACE_PHOTOS - 1),
+  facing: wallSideSchema.nullable(),
+  image: z.string().nullable(), // data URL del render aceptado; null si failed
+  status: viewRenderStatusSchema,
+  note: z.string().max(300), // texto en español para la UI ("" si ok)
+  attempts: z.number().int().min(0).max(3),
+  anchored: z.boolean(), // se usó la Vista 1 como referencia de estilo
+});
+
+export const photoDataUrlSchema = z.string()
+  .max(3_000_000, "La foto es demasiado grande")
+  .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/, "Formato de foto no válido");
+
 export const createSpaceProjectSchema = z.object({
   title: z.string().trim().min(2, "Ingresa un nombre").max(80),
   goal: z.string().trim().min(2, "Describe el uso del espacio").max(240),
@@ -58,7 +100,7 @@ export const createSpaceProjectSchema = z.object({
   estimateFromPhoto: z.boolean().default(false),
   openings: z.array(openingSchema).max(6).default([]),
   keptItems: z.array(keptItemSchema).max(12).default([]),
-  photos: z.array(z.string().min(10)).min(1, "Sube al menos una foto").max(3),
+  photos: z.array(photoDataUrlSchema).min(1, "Sube al menos una foto").max(MAX_SPACE_PHOTOS),
 });
 
 export const iterateSpaceSchema = z.object({
@@ -144,6 +186,14 @@ export type IterateSpaceInput = z.infer<typeof iterateSpaceSchema>;
 export type PlacedFurniture = z.infer<typeof placedFurnitureSchema>;
 export type PhysicalCheck = z.infer<typeof physicalCheckSchema>;
 export type FloorplanData = z.infer<typeof floorplanDataSchema>;
+export type ViewRelativeWall = z.infer<typeof viewRelativeWallSchema>;
+export type LockedElementKind = z.infer<typeof lockedElementKindSchema>;
+export type NormalizedBox = z.infer<typeof normalizedBoxSchema>;
+export type LockedElement = z.infer<typeof lockedElementSchema>;
+export type ViewFurniture = z.infer<typeof viewFurnitureSchema>;
+export type SpatialView = z.infer<typeof spatialViewSchema>;
+export type ViewRenderStatus = z.infer<typeof viewRenderStatusSchema>;
+export type SpaceViewRender = z.infer<typeof spaceViewRenderSchema>;
 export type AgentProgressEvent = z.infer<typeof agentProgressEventSchema>;
 
 export const createWorkspaceSchema = z.object({

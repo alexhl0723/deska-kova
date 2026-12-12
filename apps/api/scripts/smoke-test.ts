@@ -1,9 +1,10 @@
 import { deflateSync } from "node:zlib";
 import { groq } from "@ai-sdk/groq";
 import { AI_MODELS } from "@deskathon/shared";
-import { APICallError, experimental_decide, gateway, generateImage, generateText, type LanguageModel } from "ai";
+import { z } from "zod";
+import { APICallError, experimental_decide, gateway, generateImage, generateText, Output, type LanguageModel } from "ai";
 
-function createBluePng(size = 256): Buffer {
+function createSolidPng(size: number, rgb: [number, number, number]): Buffer {
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
@@ -30,9 +31,9 @@ function createBluePng(size = 256): Buffer {
     const row = y * (1 + size * 3);
     for (let x = 0; x < size; x++) {
       const px = row + 1 + x * 3;
-      raw[px] = 30;
-      raw[px + 1] = 100;
-      raw[px + 2] = 220;
+      raw[px] = rgb[0];
+      raw[px + 1] = rgb[1];
+      raw[px + 2] = rgb[2];
     }
   }
   return Buffer.concat([
@@ -43,7 +44,8 @@ function createBluePng(size = 256): Buffer {
   ]);
 }
 
-const testImage = createBluePng(256);
+const testImage = createSolidPng(256, [30, 100, 220]);
+const redImage = createSolidPng(256, [220, 40, 30]);
 
 class CheckFailure extends Error {}
 
@@ -133,6 +135,59 @@ await check("Flux Kontext Image Edit (via AI Gateway)", "AI_GATEWAY_API_KEY", as
   const edited = images.find((file) => file.mediaType.startsWith("image/") && file.uint8Array.length > 0);
   if (!edited) throw new CheckFailure("no edited image was returned");
   return `${edited.mediaType}, ${edited.uint8Array.length} bytes`;
+});
+
+await check("Flux 2 Pro multi-reference (2 images via AI Gateway)", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const { default: sharp } = await import("sharp");
+  const { images, warnings } = await generateImage({
+    model: gateway.image(AI_MODELS.gatewayImageEdit),
+    prompt: {
+      text: "Image 1 is the canvas to edit. Image 2 is only a color reference. Repaint all of image 1 with the exact flat color of image 2. Keep the size of image 1.",
+      images: [testImage, redImage],
+    },
+    maxRetries: 0,
+    abortSignal,
+  });
+  const edited = images[0];
+  if (!edited) throw new CheckFailure("no edited image was returned");
+  const stats = await sharp(Buffer.from(edited.uint8Array)).stats();
+  const [r, , b] = stats.channels.map((channel) => channel.mean);
+  if (!(r! - b! > 40)) throw new CheckFailure(`image 2 was not used (R mean ${r?.toFixed(0)}, B mean ${b?.toFixed(0)}); warnings: ${JSON.stringify(warnings)}`);
+  return `R mean ${r!.toFixed(0)} > B mean ${b!.toFixed(0)}; warnings: ${JSON.stringify(warnings)}`;
+});
+
+await check("Flux 2 Pro provider options", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const { images, warnings } = await generateImage({
+    model: gateway.image(AI_MODELS.gatewayImageEdit),
+    prompt: { text: "Change the blue background to warm wood texture. Return the edited image.", images: [testImage] },
+    providerOptions: { blackForestLabs: { promptUpsampling: false } },
+    maxRetries: 0,
+    abortSignal,
+  });
+  if (!images[0]) throw new CheckFailure("no edited image was returned");
+  return `warnings: ${JSON.stringify(warnings)}`;
+});
+
+await check("Gemini review latency", "AI_GATEWAY_API_KEY", async (_, abortSignal) => {
+  const started = performance.now();
+  const { output } = await generateText({
+    model: gateway(`google/${AI_MODELS.googleVision}`),
+    output: Output.object({ schema: z.object({ same: z.boolean() }) }),
+    messages: [{
+      role: "user",
+      content: [
+        { type: "text", text: "Are these two images the same color? Answer in the schema." },
+        image,
+        { type: "file", data: redImage, mediaType: "image/png" },
+      ],
+    }],
+    providerOptions: { google: { thinkingConfig: { thinkingBudget: 512 } } },
+    maxRetries: 0,
+    abortSignal,
+  });
+  const ms = Math.round(performance.now() - started);
+  if (ms >= 12_000) throw new CheckFailure(`review took ${ms} ms (>= 12000)`);
+  return `same=${output.same} in ${ms} ms`;
 });
 
 await check("Tavily Search", "TAVILY_API_KEY", async (key, signal) => {

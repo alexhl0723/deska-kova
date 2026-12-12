@@ -36,7 +36,7 @@ function pipelineResponse(params: Omit<Parameters<typeof executeSpacePipeline>[0
         operation.abort();
         clearInterval(heartbeat);
         controller.close();
-      }, 150_000);
+      }, 240_000);
       void executeSpacePipeline({ ...params, emit, signal: operation.signal }).catch((error: unknown) => {
         if (operation.signal.aborted) return;
         if (!(error instanceof SpacePipelineError)) {

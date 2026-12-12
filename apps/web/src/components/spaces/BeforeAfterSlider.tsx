@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type PointerEvent } from "react";
+import type { ResultView } from "@/lib/spaceResult";
 
 interface BeforeAfterSliderProps {
   beforeImage?: string | null;
@@ -67,5 +68,75 @@ export function BeforeAfterSlider({ beforeImage, afterImage }: BeforeAfterSlider
         />
       </div>
     </figure>
+  );
+}
+
+const STATUS_DOT: Record<ResultView["status"], string> = {
+  ok: "var(--check-pass)",
+  approximate: "var(--check-tight)",
+  failed: "var(--ink-secondary)",
+  pending: "var(--ink-secondary)",
+};
+const STATUS_LABEL: Record<ResultView["status"], string> = {
+  ok: "validada",
+  approximate: "con observaciones",
+  failed: "sin propuesta validada",
+  pending: "pendiente",
+};
+
+export function ViewComparer({ views }: { views: ResultView[] }) {
+  const [selected, setSelected] = useState(0);
+  const current = views[Math.min(selected, Math.max(0, views.length - 1))];
+
+  if (views.length <= 1) {
+    return (
+      <div className="space-y-2">
+        <BeforeAfterSlider beforeImage={current?.before} afterImage={current?.after} />
+        {current?.note && <p role="status" className="text-sm text-[var(--ink-secondary)]">{current.note}</p>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div role="group" aria-label="Vistas del espacio" className="flex flex-wrap gap-2">
+        {views.map((view, index) => (
+          <button
+            key={view.photoIndex}
+            type="button"
+            aria-pressed={selected === index}
+            onClick={() => setSelected(index)}
+            className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${selected === index ? "border-[var(--accent-primary)] bg-white shadow-sm" : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"}`}
+          >
+            <span aria-hidden className="size-2 rounded-full" style={{ backgroundColor: STATUS_DOT[view.status] }} />
+            {view.label}
+            <span className="sr-only"> ({STATUS_LABEL[view.status]})</span>
+          </button>
+        ))}
+      </div>
+      <BeforeAfterSlider key={selected} beforeImage={current?.before} afterImage={current?.after} />
+      {current?.note && <p role="status" className="text-sm text-[var(--ink-secondary)]">{current.note}</p>}
+    </div>
+  );
+}
+
+export function PrintViewGallery({ views }: { views: ResultView[] }) {
+  if (!views.some((view) => view.before || view.after)) return null;
+  return (
+    <div className="hidden space-y-4 print:block">
+      {views.map((view) => (
+        <figure key={view.photoIndex} className="break-inside-avoid">
+          <div className="grid grid-cols-2 gap-3">
+            {view.before ? <img src={view.before} alt={`${view.label}: antes`} className="w-full rounded object-contain" /> : <div />}
+            {view.after
+              ? <img src={view.after} alt={`${view.label}: después`} className="w-full rounded object-contain" />
+              : <p className="grid place-items-center rounded bg-[var(--bg-subtle)] p-4 text-sm text-[var(--ink-secondary)]">Sin propuesta validada</p>}
+          </div>
+          <figcaption className="mt-1 text-xs text-[var(--ink-secondary)]">
+            {view.label} · Antes | Después{view.note ? ` · ${view.note}` : ""}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
   );
 }

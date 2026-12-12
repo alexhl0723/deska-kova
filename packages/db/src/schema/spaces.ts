@@ -1,5 +1,7 @@
 import { boolean, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
-import type { FixedObstacle, InferredOpening, InferredProjection, KeptItem, Opening, PhysicalCheck } from "../../../shared/src";
+import type {
+  FixedObstacle, InferredOpening, InferredProjection, KeptItem, Opening, PhysicalCheck, SpaceViewRender, SpatialView,
+} from "../../../shared/src";
 import { users } from "./users";
 
 export interface SpatialAnalysisData {
@@ -15,6 +17,7 @@ export interface SpatialAnalysisData {
   dimensionsEstimated?: boolean;
   allowBunkBed?: boolean;
   fixedObstacles?: FixedObstacle[];
+  views?: SpatialView[];
 }
 
 export interface WeekendStep {
@@ -61,6 +64,7 @@ export const spaceIterations = pgTable("space_iterations", {
   spatialAnalysisJson: jsonb("spatial_analysis_json").$type<SpatialAnalysisData | null>(),
   physicalChecksJson: jsonb("physical_checks_json").$type<PhysicalCheck | null>(),
   afterImageData: text("after_image_data"),
+  afterImagesJson: jsonb("after_images_json").$type<SpaceViewRender[]>().notNull().default([]),
   totalCost: integer("total_cost").notNull().default(0),
   weekendPlanJson: jsonb("weekend_plan_json").$type<WeekendStep[]>().notNull().default([]),
   status: text("status").notNull().default("running"),

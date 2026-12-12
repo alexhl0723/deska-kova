@@ -4,14 +4,15 @@ import {
 } from "@deskathon/db";
 import {
   COUNTRIES, placedFurnitureSchema,
-  type AgentProgressEvent, type CreateSpaceProjectInput, type IterateSpaceInput,
+  type AgentProgressEvent, type CreateSpaceProjectInput, type IterateSpaceInput, type SpaceViewRender,
 } from "@deskathon/shared";
 import {
   bunkBedPreference, findCompactReplacement, isUnrequestedBunkBed, keptFurniture, runProductFinderAgent, runSpatialVisionAgent,
-  runSystem1Precheck, runVisualRedesignAgent, runWeekendPlanAgent,
+  runMultiViewRedesign, runSystem1Precheck, runWeekendPlanAgent,
 } from "./agents";
 import { DEMO_SPACES } from "./demos";
 import { solveRoomLayout, wallSpanCm, type FurnitureCandidate } from "./physics";
+import { summarizeRenders } from "./renderViews";
 
 export class SpacePipelineError extends Error {}
 
@@ -147,6 +148,7 @@ export async function executeSpacePipeline(params: {
   signal?: AbortSignal;
 }) {
   const { emit, iterationInput: patch } = params;
+  const pipelineStartedAt = Date.now();
   const detail = await readSpaceDetail(params.userId, params.projectId);
   if (!detail) throw new SpacePipelineError("Proyecto no encontrado");
 
@@ -264,7 +266,7 @@ export async function executeSpacePipeline(params: {
     spatial = spatialRes;
     candidates = foundCandidates;
   } else {
-    if (!spatial || !spatial.inferredOpenings || route === "full_pipeline") {
+    if (!spatial || !spatial.inferredOpenings || !spatial.views || route === "full_pipeline") {
       emit({ step: "spatial", status: "running", summary: "Analizando las fotos y la luz natural…" });
       const started = performance.now();
       spatial = await runSpatialVisionAgent({
@@ -363,29 +365,32 @@ export async function executeSpacePipeline(params: {
   });
 
   const design = { ...productContext, goal: project.goal, items: layout.items };
-  emit({ step: "visual", status: "running", summary: "Editando la foto y verificando la geometría y los muebles…" });
+  emit({ step: "visual", status: "running", summary: "Rediseñando cada foto y verificando puertas, ventanas y muros…" });
   const visualStarted = performance.now();
-  const [afterImageData, weekendPlan] = await Promise.all([
-    runVisualRedesignAgent({
-      ...design,
-      ...room,
-      heightCm: project.heightCm,
-      openings: layout.openings,
-      fixedObstacles: layout.fixedObstacles,
-      existingFeatures: spatial.existingFeatures,
-      primaryPhoto: project.photosJson[0] ?? "",
+  const [renders, weekendPlan] = await Promise.all([
+    runMultiViewRedesign({
+      style: project.style,
+      items: layout.items,
+      widthCm: room.widthCm,
+      lengthCm: room.lengthCm,
+      photos: project.photosJson,
+      views: spatial.views ?? [],
+      // The instruction only reaches the image prompt on the visual-only route; other routes use it for product search.
+      visualInstruction: route === "re_render" ? patch?.instruction || undefined : undefined,
       signal: params.signal,
-    }).then((img) => {
-      emit({
-        step: "visual",
-        status: img ? "done" : "warning",
-        summary: img ? "Rediseño visual listo." : "La propuesta visual no pudo validarse. El plano y la lista de compras siguen disponibles.",
-        latencyMs: Math.round(performance.now() - visualStarted),
-      });
-      return img;
-    }),
+      pipelineStartedAt,
+      onProgress: (summary) => emit({ step: "visual", status: "running", summary }),
+    }).catch((): SpaceViewRender[] => project.photosJson.map((_, photoIndex) => ({
+      photoIndex, facing: null, image: null, status: "failed", attempts: 0, anchored: false,
+      note: "No pudimos generar el rediseño visual.",
+    }))),
     runWeekendPlanAgent(design),
   ]);
+  const visual = summarizeRenders(renders);
+  emit({
+    step: "visual", status: visual.eventStatus, summary: visual.summary,
+    latencyMs: Math.round(performance.now() - visualStarted),
+  });
 
   params.signal?.throwIfAborted();
   const db = getDb();
@@ -422,10 +427,11 @@ export async function executeSpacePipeline(params: {
       fixedObstacles: layout.fixedObstacles,
     },
     physicalChecksJson: layout.physics,
-    afterImageData,
+    afterImageData: visual.legacyImage,
+    afterImagesJson: renders,
     totalCost: layout.items.reduce((sum, item) => sum + (item.fitStatus === "conflict" ? 0 : item.price), 0),
     weekendPlanJson: weekendPlan,
-    status: afterImageData ? "completed" : "partial",
+    status: visual.status,
   }).returning();
 
   const items = layout.items.map(({ id: _id, ...item }) => ({ ...item, iterationId }));

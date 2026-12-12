@@ -40,7 +40,7 @@ function isEventStream(data: unknown): data is AsyncIterable<{ data: unknown }> 
 }
 
 const REQUEST_TIMEOUT_MS = 35_000;
-const STREAM_TIMEOUT_MS = 165_000;
+const STREAM_TIMEOUT_MS = 255_000;
 
 const secondaryButton = "rounded-md border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-semibold enabled:hover:border-[var(--accent-primary)] disabled:opacity-50";
 
@@ -114,7 +114,7 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
     for (const iter of next.iterations) {
       const iterItems = next.itemsByIteration?.[iter.id] ?? (iter.id === next.latestIteration?.id ? next.items : undefined);
       if (iterItems) {
-        hydrated[iter.id] = makeSpaceResult({ ...next.project, originalImage: next.project.photosJson[0] }, iter, iterItems);
+        hydrated[iter.id] = makeSpaceResult({ ...next.project, photos: next.project.photosJson }, iter, iterItems);
       }
     }
     setSnapshots((current) => ({ ...current, ...hydrated }));
@@ -227,7 +227,7 @@ function ProjectStudio({ getToken }: { getToken: () => Promise<string | null> })
   const iteration = detail?.iterations.find(({ version }) => version === selectedVersion);
   const result = detail && iteration
     ? snapshots[iteration.id] ?? {
-      ...makeSpaceResult({ ...detail.project, originalImage: detail.project.photosJson[0] }, iteration),
+      ...makeSpaceResult({ ...detail.project, photos: detail.project.photosJson }, iteration),
       budgetAmount: undefined,
     }
     : null;

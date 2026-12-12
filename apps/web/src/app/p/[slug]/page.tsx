@@ -39,7 +39,7 @@ export default async function PublicSpacePage({ params }: { params: Promise<{ sl
               widthCm: data.project.widthCm,
               lengthCm: data.project.lengthCm,
               openingsJson: data.project.openingsJson,
-              originalImage: data.project.photosJson[0],
+              photos: data.project.photosJson,
             }}
             iteration={data.iteration}
             items={data.items}

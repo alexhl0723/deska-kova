@@ -14,6 +14,12 @@ export type FurnitureCandidate = Omit<
   "xCm" | "yCm" | "rotationDeg" | "fitStatus" | "fitNote"
 >;
 
+export const TALL_FURNITURE_RE = /\b(?:roperos?|armarios?|cl[oó]sets?|closets?|libreros?|estanter[ií]as?|wardrobes?|bookcases?|bookshelves?|shelving)\b/i;
+
+export function isTallFurniture(item: Pick<FurnitureCandidate, "category" | "name">): boolean {
+  return TALL_FURNITURE_RE.test(`${item.category} ${item.name}`);
+}
+
 interface LayoutInput {
   widthCm: number;
   lengthCm: number;
@@ -141,11 +147,19 @@ export function solveRoomLayout(params: LayoutInput): LayoutResult {
     const { x, y, width, depth } = wallRect(projection.wall, offset, span, access, widthCm, lengthCm);
     return { label: projection.label, xCm: x, yCm: y, widthCm: width, depthCm: depth };
   });
-  const zones = openings.map(({ wall, offsetCm, widthCm: span, kind }) => {
-    const access = kind === "door" ? Math.max(PHYSICS_RULES.doorSwingCm, span) : PHYSICS_RULES.windowClearanceCm;
-    return wallRect(wall, offsetCm, span, access, widthCm, lengthCm);
-  });
-  zones.push(...fixedObstacles.map(({ xCm, yCm, widthCm, depthCm }) => ({ x: xCm, y: yCm, width: widthCm, depth: depthCm })));
+  // Tall storage would hide a window, so windows reserve a deeper strip for it than for low furniture.
+  const buildZones = (tall: boolean) => {
+    const zones = openings.map(({ wall, offsetCm, widthCm: span, kind }) => {
+      const windowAccess = tall ? PHYSICS_RULES.tallWindowClearanceCm : PHYSICS_RULES.windowClearanceCm;
+      // A door needs its swing plus a walkable passage in front of it, or furniture ends up blocking the leaf.
+      const access = kind === "door" ? Math.max(PHYSICS_RULES.doorSwingCm, span) + PHYSICS_RULES.minPassClearanceCm : windowAccess;
+      return wallRect(wall, offsetCm, span, access, widthCm, lengthCm);
+    });
+    zones.push(...fixedObstacles.map(({ xCm, yCm, widthCm, depthCm }) => ({ x: xCm, y: yCm, width: widthCm, depth: depthCm })));
+    return zones;
+  };
+  const lowZones = buildZones(false);
+  const tallZones = buildZones(true);
   const ordered = [...candidates].sort((a, b) => {
     if (a.isKept !== b.isKept) return a.isKept ? -1 : 1;
     return b.widthCm * b.depthCm - a.widthCm * a.depthCm;
@@ -161,7 +175,7 @@ export function solveRoomLayout(params: LayoutInput): LayoutResult {
 
   for (const item of ordered) {
     const blockedByKeptItem = !item.isKept && unresolvedKeptItem;
-    const placement = blockedByKeptItem ? undefined : findPlacement(item, params, zones, placed);
+    const placement = blockedByKeptItem ? undefined : findPlacement(item, params, isTallFurniture(item) && !item.isKept ? tallZones : lowZones, placed);
     if (!placement) {
       const fitNote = blockedByKeptItem
         ? "No se pudo validar junto con los muebles conservados."

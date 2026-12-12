@@ -2,6 +2,7 @@
 
 import {
   COUNTRIES,
+  MAX_SPACE_PHOTOS,
   PHYSICS_RULES,
   SPACE_STYLES,
   createSpaceProjectSchema,
@@ -15,7 +16,6 @@ import Image from "next/image";
 import { useRef, useState, type FormEvent } from "react";
 import { ExactMeasuresDrawer } from "./ExactMeasuresDrawer";
 
-const MAX_PHOTOS = 3;
 const MAX_PHOTO_SIDE = 1024;
 const fieldClass = "mt-1.5 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2.5 text-sm text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]";
 const secondaryClass = "inline-flex items-center justify-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm font-semibold hover:border-[var(--accent-primary)] hover:bg-[var(--accent-soft)] disabled:opacity-50";
@@ -67,10 +67,10 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
   const preparing = useRef(false);
   const sending = useRef(false);
   const busy = isSubmitting || isSending;
-  const canAddPhotos = !busy && !isPreparing && photos.length < MAX_PHOTOS;
+  const canAddPhotos = !busy && !isPreparing && photos.length < MAX_SPACE_PHOTOS;
 
   async function addPhotos(files: FileList) {
-    const slots = MAX_PHOTOS - photos.length;
+    const slots = MAX_SPACE_PHOTOS - photos.length;
     if (!slots || !files.length || busy || sending.current || preparing.current) return;
 
     const queuedFiles = Array.from(files);
@@ -96,7 +96,7 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
       setPhotos((current) => [...current, ...selected]);
       const notices = [];
       if (failed) notices.push("Algunos archivos no se pudieron leer. Usa fotos JPG, PNG o WebP.");
-      if (reachedLimit) notices.push("Puedes añadir hasta 3 fotos.");
+      if (reachedLimit) notices.push(`Puedes añadir hasta ${MAX_SPACE_PHOTOS} fotos.`);
       if (notices.length) setPhotoNotice(notices.join(" "));
     } finally {
       preparing.current = false;
@@ -163,7 +163,8 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
               }}
               className={`rounded-lg border border-dashed px-4 py-5 text-center ${isDragging ? "border-[var(--accent-primary)] bg-[var(--accent-soft)]" : "border-[var(--border-strong)] bg-[var(--bg-canvas)]"}`}
             >
-              <p className="mb-3 text-sm text-[var(--ink-secondary)]">Arrastra entre 1 y 3 fotos aquí.</p>
+              <p className="mb-3 text-sm text-[var(--ink-secondary)]">Arrastra tus fotos aquí.</p>
+              <p className="mb-3 text-xs text-[var(--ink-secondary)]">Sube de 1 a {MAX_SPACE_PHOTOS} fotos del mismo cuarto, cada una mirando a un muro distinto. La foto 1 define el norte del plano.</p>
               <div className="flex flex-wrap justify-center gap-2">
                 <button type="button" disabled={!canAddPhotos} className={secondaryClass} onClick={() => fileInput.current?.click()}>
                   <ImagePlus aria-hidden="true" size={16} /> Elegir fotos
@@ -186,6 +187,7 @@ export function QuickInputForm({ onSubmit, isSubmitting }: {
                 {photos.map((photo, index) => (
                   <li key={index} className="relative aspect-[4/3] overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
                     <Image src={photo} alt={`Foto ${index + 1} del espacio`} fill unoptimized className="object-cover" />
+                    <span className="absolute bottom-1.5 left-1.5 rounded bg-black/65 px-2 py-0.5 text-xs font-semibold text-white">Vista {index + 1}</span>
                     <button type="button" aria-label={`Quitar foto ${index + 1}`} className="absolute right-1.5 top-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 hover:bg-[var(--bg-subtle)]" onClick={() => setPhotos((current) => current.filter((_, position) => position !== index))}>
                       <X aria-hidden="true" size={16} />
                     </button>

@@ -42,6 +42,11 @@ export function getVisionModel() {
   return getGoogleModel(AI_MODELS.googleVision);
 }
 
+/** Lighter vision model for quota or transient failures of the main one (verified: images + structured output). */
+export function getVisionFallbackModel() {
+  return getGoogleModel(AI_MODELS.googleVisionLite);
+}
+
 export function getGatewayImageModel() {
   return process.env.AI_GATEWAY_API_KEY ? gateway.image(AI_MODELS.gatewayImageEdit) : null;
 }
